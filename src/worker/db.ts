@@ -39,6 +39,7 @@ const schema = [
     owner_sub TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     picture TEXT,
+    shift TEXT,
     updated_at INTEGER NOT NULL
   )`,
   `CREATE TABLE IF NOT EXISTS leaves (
@@ -52,6 +53,31 @@ const schema = [
     value TEXT NOT NULL,
     updated_at INTEGER NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS audit_log (
+    id TEXT PRIMARY KEY,
+    actor_sub TEXT NOT NULL,
+    action TEXT NOT NULL,
+    detail TEXT,
+    at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS audit_log_at ON audit_log(at DESC)`,
+  `CREATE TABLE IF NOT EXISTS holidays (
+    day TEXT PRIMARY KEY,
+    note TEXT,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS leave_requests (
+    id TEXT PRIMARY KEY,
+    owner_sub TEXT NOT NULL,
+    day TEXT NOT NULL,
+    reason TEXT,
+    status TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    decided_by TEXT,
+    decided_at INTEGER,
+    decision_note TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS leave_requests_status ON leave_requests(status, created_at)`,
 ]
 
 const ready = new WeakMap<D1Database, Promise<void>>()
@@ -60,7 +86,18 @@ export function ensureSchema(db: D1Database): Promise<void> {
   if (!pending) {
     pending = db
       .batch(schema.map((sql) => db.prepare(sql)))
-      .then(() => undefined)
+      .then(async () => {
+        try {
+          await db.prepare('ALTER TABLE employees ADD COLUMN shift TEXT').run()
+        } catch {
+          // Column already exists; ignore.
+        }
+        try {
+          await db.prepare('ALTER TABLE leave_requests ADD COLUMN decision_note TEXT').run()
+        } catch {
+          // Column already exists; ignore.
+        }
+      })
       .catch((error) => {
         ready.delete(db)
         throw error
@@ -82,6 +119,7 @@ export type EmployeeRow = {
   owner_sub: string
   name: string
   picture: string | null
+  shift: string | null
 }
 
 export const mapRecord = (row: AttendanceRow): AttendanceRecord => ({
@@ -122,6 +160,7 @@ export function summarizeDay(
     inAt,
     outAt,
     minutes: Math.round(totalMs / 60_000),
+    otMinutes: 0,
     openSince: open,
     records: sorted.map(mapRecord),
   }
@@ -132,6 +171,7 @@ export const emptyDay = (day: string): DaySummary => ({
   inAt: null,
   outAt: null,
   minutes: 0,
+  otMinutes: 0,
   openSince: null,
   records: [],
 })
@@ -174,6 +214,47 @@ export async function setSetting(
     .run()
 }
 
+export type AuditEntry = {
+  id: string
+  actor: string
+  action: string
+  detail: string | null
+  at: number
+}
+
+export async function insertAudit(
+  db: D1Database,
+  actor: string,
+  action: string,
+  detail?: string | null,
+): Promise<void> {
+  await db
+    .prepare(
+      'INSERT INTO audit_log (id, actor_sub, action, detail, at) VALUES (?, ?, ?, ?, ?)',
+    )
+    .bind(crypto.randomUUID(), actor, action, detail ?? null, Date.now())
+    .run()
+}
+
+export async function getRecentAudit(
+  db: D1Database,
+  limit = 50,
+): Promise<AuditEntry[]> {
+  const result = await db
+    .prepare(
+      'SELECT id, actor_sub, action, detail, at FROM audit_log ORDER BY at DESC LIMIT ?',
+    )
+    .bind(limit)
+    .all<{ id: string; actor_sub: string; action: string; detail: string | null; at: number }>()
+  return result.results.map((row) => ({
+    id: row.id,
+    actor: row.actor_sub,
+    action: row.action,
+    detail: row.detail,
+    at: row.at,
+  }))
+}
+
 /** Remember the LINE display name so the team page can show it. */
 export async function upsertEmployee(
   db: D1Database,
@@ -183,10 +264,21 @@ export async function upsertEmployee(
 ): Promise<void> {
   await db
     .prepare(
-      `INSERT INTO employees (owner_sub, name, picture, updated_at) VALUES (?, ?, ?, ?)
+      `INSERT INTO employees (owner_sub, name, picture, shift, updated_at) VALUES (?, ?, ?, NULL, ?)
        ON CONFLICT(owner_sub) DO UPDATE SET name = excluded.name, picture = excluded.picture, updated_at = excluded.updated_at`,
     )
     .bind(id, name, picture ?? null, Date.now())
+    .run()
+}
+
+export async function setEmployeeShift(
+  db: D1Database,
+  id: string,
+  shift: string,
+): Promise<void> {
+  await db
+    .prepare('UPDATE employees SET shift = ?, updated_at = ? WHERE owner_sub = ?')
+    .bind(shift, Date.now(), id)
     .run()
 }
 

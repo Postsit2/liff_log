@@ -9,7 +9,7 @@
     "endpointUrl": "https://checkin-line-rpd8a9.freebuff.site"
   },
   "storage": { "kind": "d1", "binding": "DB", "preview": true, "production": true },
-  "secrets": ["LINE_LOGIN_CHANNEL_ID", "MANAGER_LINE_IDS"],
+  "secrets": ["LINE_LOGIN_CHANNEL_ID", "MANAGER_LINE_IDS", "LINE_CHANNEL_ACCESS_TOKEN"],
   "managerLineIds": "Uc44608914d67ace8f07dd7e678efcfcd",
   "pending": []
 }

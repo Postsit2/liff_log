@@ -27,6 +27,8 @@ export type DaySummary = {
   outAt: number | null
   /** Completed minutes for the day (open sessions excluded). */
   minutes: number
+  /** Overtime minutes beyond the shift's forced clock-out time. */
+  otMinutes: number
   /** Start of a session that is still open, or null. */
   openSince: number | null
   records: AttendanceRecord[]
@@ -35,6 +37,8 @@ export type DaySummary = {
 export type AttendanceState = {
   user: AttendanceUser
   mode: IdentityMode
+  /** Shift / position key assigned to this employee, if any. */
+  shift?: ShiftKey | null
   today: DaySummary
   /** Newest day first. Includes today when it has records. */
   days: DaySummary[]
@@ -71,14 +75,26 @@ export type AttendanceStatus =
   | 'off'
   | 'pending'
 
+export type ShiftKey =
+  | 'standard'
+  | 'back'
+  | 'cashier_am'
+  | 'cashier_pm'
+  | 'cleaner'
+  | 'manager'
+  | 'owner'
+
 export type TeamMember = {
   id: string
   name: string
   picture?: string
+  /** Shift / position key assigned to this member. */
+  shift: ShiftKey | null
   /** Summary of the selected day (empty when the member did not punch). */
   day: DaySummary
   month: {
     minutes: number
+    otMinutes: number
     /** Days in the month with at least one punch. */
     days: number
   }
@@ -91,6 +107,7 @@ export type TeamReport = {
   mode: IdentityMode
   /** Standard work start time in HH:MM (Bangkok), e.g. "09:00". */
   workStart: string
+  office: { lat: number | null; lon: number | null; radius: number | null }
   members: TeamMember[]
   totals: {
     staff: number
@@ -102,5 +119,6 @@ export type TeamReport = {
     leave: number
     dayMinutes: number
     monthMinutes: number
+    monthOtMinutes: number
   }
 }

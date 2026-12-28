@@ -18,7 +18,7 @@ import type {
   Session,
 } from '../shared/types'
 import { connectLiff, type LiffProfile } from './lib/liff'
-import { getAttendance, getSession, punch } from './lib/api'
+import { getAttendance, getSession, punch, pushMonthlySummary, requestLeave } from './lib/api'
 import {
   clockNow,
   clockTime,
@@ -26,6 +26,7 @@ import {
   duration,
   longDateFmt,
   messageOf,
+  todayKey,
 } from './lib/format'
 
 type StatProps = {
@@ -33,6 +34,16 @@ type StatProps = {
   value: string
   icon: typeof Clock
   tone: 'in' | 'out' | 'total'
+}
+
+const SHIFT_LABELS: Record<string, string> = {
+  standard: 'มาตรฐาน',
+  back: 'หลังร้าน',
+  cashier_am: 'แคชเชียร์เช้า',
+  cashier_pm: 'แคชเชียร์บ่าย',
+  cleaner: 'แม่บ้าน',
+  manager: 'ผู้จัดการ',
+  owner: 'เจ้าของ/ผู้ดูแล',
 }
 
 const STAT_TONES: Record<StatProps['tone'], string> = {
@@ -93,6 +104,9 @@ export function App() {
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [pending, setPending] = useState<PunchKind | null>(null)
+  const [leaveDay, setLeaveDay] = useState('')
+  const [leaveReason, setLeaveReason] = useState('')
+  const [leaveSending, setLeaveSending] = useState(false)
   const [now, setNow] = useState(() => Date.now())
   // A ref lock stops double taps from sending two punches at once.
   const busy = useRef(false)
@@ -148,7 +162,24 @@ export function App() {
       setPending(kind)
       setError(null)
       try {
-        const next = await punch(token, kind)
+        let coords: { lat: number; lon: number } | undefined
+        if (kind === 'in' && 'geolocation' in navigator) {
+          try {
+            const position = await new Promise<GeolocationPosition>((resolve, reject) =>
+              navigator.geolocation.getCurrentPosition(resolve, reject, {
+                enableHighAccuracy: true,
+                timeout: 8000,
+              }),
+            )
+            coords = {
+              lat: position.coords.latitude,
+              lon: position.coords.longitude,
+            }
+          } catch {
+            // Server decides whether GPS is required.
+          }
+        }
+        const next = await punch(token, kind, coords)
         setState(next)
         setNotice(
           kind === 'in'
@@ -178,6 +209,15 @@ export function App() {
       .reduce((sum, entry) => sum + entry.minutes, 0)
   }, [state])
   const weekDays = state ? state.days.slice(0, 7).filter((day) => day.minutes > 0).length : 0
+  const currentMonth = todayKey().slice(0, 7)
+  const monthDays = state
+    ? state.days.filter((d) => d.day.startsWith(currentMonth) && d.minutes > 0).length
+    : 0
+  const monthMinutes = state
+    ? state.days
+        .filter((d) => d.day.startsWith(currentMonth))
+        .reduce((sum, d) => sum + d.minutes, 0)
+    : 0
   const history = state ? state.days.filter((entry) => entry.day !== today?.day) : []
 
   const displayName = state?.user.name ?? session?.user?.name ?? 'พนักงาน'
@@ -262,6 +302,16 @@ export function App() {
                   {displayName}
                 </p>
                 <div className="mt-1 flex items-center gap-1.5">{modeBadge}</div>
+                {state?.user?.id && (
+                  <p className="mt-1 truncate text-[9.5px] font-medium text-slate-400 select-all">
+                    LINE: {state.user.id}
+                  </p>
+                )}
+                {state?.shift && (
+                  <p className="mt-0.5 text-[9.5px] font-semibold text-slate-500">
+                    กะ: {SHIFT_LABELS[state.shift] ?? state.shift}
+                  </p>
+                )}
               </div>
               <p className="shrink-0 text-right text-[10.5px] font-semibold text-slate-400">
                 ลงเวลา
@@ -385,6 +435,82 @@ export function App() {
                 <span className="text-[13px] font-extrabold text-slate-800 tabular-nums">
                   {duration(weekMinutes + elapsedMinutes)}
                 </span>
+              </div>
+            </section>
+
+            {/* Monthly summary */}
+            <section className="animate-card-in rounded-[26px] border border-white bg-white/85 p-4 shadow-[0_22px_55px_-44px_rgba(15,23,42,0.45)] backdrop-blur-xl">
+              <div className="mb-2 flex items-center justify-between">
+                <h2 className="text-[13px] font-extrabold text-slate-800">สรุปรายเดือน</h2>
+                <span className="text-[10.5px] font-semibold text-slate-400">{currentMonth}</span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div className="rounded-2xl bg-slate-50/80 px-3 py-2.5">
+                  <p className="text-[10.5px] font-semibold text-slate-400">วันทำงาน</p>
+                  <p className="mt-0.5 text-[14px] font-extrabold text-slate-800 tabular-nums">
+                    {monthDays} วัน
+                  </p>
+                </div>
+                <div className="rounded-2xl bg-slate-50/80 px-3 py-2.5">
+                  <p className="text-[10.5px] font-semibold text-slate-400">รวมชั่วโมง</p>
+                  <p className="mt-0.5 text-[14px] font-extrabold text-slate-800 tabular-nums">
+                    {duration(monthMinutes)}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await pushMonthlySummary(token)
+                    setNotice('ส่งสรุปรายเดือนทาง LINE แล้ว')
+                  } catch (caught) {
+                    setError(messageOf(caught))
+                  }
+                }}
+                className="mt-3 flex h-10 w-full items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white/80 text-[12px] font-bold text-slate-600 transition hover:bg-white"
+              >
+                ส่งสรุปรายเดือนทาง LINE
+              </button>
+            </section>
+
+            {/* Leave request */}
+            <section className="animate-card-in rounded-[26px] border border-white bg-white/85 p-4 shadow-[0_22px_55px_-44px_rgba(15,23,42,0.45)] backdrop-blur-xl">
+              <h2 className="text-[13px] font-extrabold text-slate-800">ขอลา</h2>
+              <div className="mt-2 flex flex-wrap items-end gap-2">
+                <input
+                  type="date"
+                  value={leaveDay}
+                  onChange={(event) => setLeaveDay(event.target.value)}
+                  className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-[12px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
+                />
+                <input
+                  type="text"
+                  value={leaveReason}
+                  onChange={(event) => setLeaveReason(event.target.value)}
+                  placeholder="เหตุผล (ไม่บังคับ)"
+                  className="h-9 flex-1 rounded-xl border border-slate-200 bg-white px-3 text-[12px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
+                />
+                <button
+                  type="button"
+                  disabled={leaveSending || !leaveDay}
+                  onClick={async () => {
+                    setLeaveSending(true)
+                    try {
+                      await requestLeave(token, leaveDay, leaveReason || undefined)
+                      setNotice('ส่งคำขอลาแล้ว')
+                      setLeaveDay('')
+                      setLeaveReason('')
+                    } catch (caught) {
+                      setError(messageOf(caught))
+                    } finally {
+                      setLeaveSending(false)
+                    }
+                  }}
+                  className="h-9 rounded-xl bg-[#06C755] px-3 text-[11px] font-bold text-white transition hover:bg-[#05b34c] disabled:opacity-60"
+                >
+                  {leaveSending ? 'กำลังส่ง…' : 'ส่งคำขอลา'}
+                </button>
               </div>
             </section>
 

@@ -12,6 +12,8 @@ export type Env = {
   MANAGER_LINE_IDS?: string
   /** Default work start time in HH:MM (Bangkok). Defaults to 09:00. */
   WORK_START_TIME?: string
+  /** Optional LINE Messaging API channel access token for push messages. */
+  LINE_CHANNEL_ACCESS_TOKEN?: string
 }
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]'])
@@ -41,12 +43,6 @@ export function managerIds(env: Env): string[] {
     .split(',')
     .map((id) => id.trim())
     .filter(Boolean)
-}
-
-export function canManage(request: Request, user: AttendanceUser, env: Env): boolean {
-  // Local preview always allows the team page so it can be tried offline.
-  if (identityMode(request, env) === 'preview') return true
-  return managerIds(env).includes(user.id)
 }
 
 type VerifyResponse = {

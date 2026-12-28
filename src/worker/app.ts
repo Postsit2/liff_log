@@ -3,21 +3,26 @@ import { bodyLimit } from 'hono/body-limit'
 import type {
   AttendanceStatus,
   AttendanceUser,
+  DaySummary,
   PunchKind,
+  ShiftKey,
   TeamMember,
   TeamReport,
 } from '../shared/types'
-import { canManage, channelIds, currentUser, identityMode, managerIds, type Env } from './auth'
+import { channelIds, currentUser, identityMode, managerIds, type Env } from './auth'
 import {
   dayKeyOf,
   emptyDay,
   ensureSchema,
+  getRecentAudit,
   getSetting,
+  insertAudit,
   isDayKey,
   isMonthKey,
   lastDayOfMonth,
   monthKeyOf,
   seedPreviewTeam,
+  setEmployeeShift,
   setSetting,
   summarizeDay,
   summarizeDays,
@@ -25,6 +30,7 @@ import {
   type AttendanceRow,
   type EmployeeRow,
 } from './db'
+import { isWanPhra } from './thaiLunar'
 
 type AppContext = {
   Bindings: Env
@@ -47,6 +53,22 @@ function bangkokMinutes(at: number): number {
   return shifted.getUTCHours() * 60 + shifted.getUTCMinutes()
 }
 
+function haversine(
+  lat1: number,
+  lon1: number,
+  lat2: number,
+  lon2: number,
+): number {
+  const R = 6371000
+  const toRad = (v: number) => (v * Math.PI) / 180
+  const dLat = toRad(lat2 - lat1)
+  const dLon = toRad(lon2 - lon1)
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2
+  return 2 * R * Math.asin(Math.sqrt(a))
+}
+
 function parseTime(value: string): number {
   const [hours, minutes] = value.split(':').map(Number)
   return hours! * 60 + minutes!
@@ -57,10 +79,19 @@ function weekdayOf(day: string): number {
   return new Date(`${day}T12:00:00+07:00`).getUTCDay()
 }
 
-function readKind(body: unknown): { kind: PunchKind; note: string | null } | null {
+function readKind(body: unknown): {
+  kind: PunchKind
+  note: string | null
+  lat: number | null
+  lon: number | null
+} | null {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null
   const record = body as Record<string, unknown>
-  if (Object.keys(record).some((key) => key !== 'kind' && key !== 'note')) {
+  if (
+    Object.keys(record).some(
+      (key) => key !== 'kind' && key !== 'note' && key !== 'lat' && key !== 'lon',
+    )
+  ) {
     return null
   }
   if (record.kind !== 'in' && record.kind !== 'out') return null
@@ -73,7 +104,33 @@ function readKind(body: unknown): { kind: PunchKind; note: string | null } | nul
     typeof record.note === 'string' && record.note.trim()
       ? record.note.trim()
       : null
-  return { kind: record.kind, note }
+  let lat: number | null = null
+  let lon: number | null = null
+  if (record.lat !== undefined) {
+    if (typeof record.lat !== 'number' || !Number.isFinite(record.lat)) return null
+    lat = record.lat
+  }
+  if (record.lon !== undefined) {
+    if (typeof record.lon !== 'number' || !Number.isFinite(record.lon)) return null
+    lon = record.lon
+  }
+  return { kind: record.kind, note, lat, lon }
+}
+
+async function isManagerOrOwner(
+  request: Request,
+  user: AttendanceUser,
+  env: Env,
+  db?: D1Database | null,
+): Promise<boolean> {
+  if (identityMode(request, env) === 'preview') return true
+  if (managerIds(env).includes(user.id)) return true
+  if (!db) return false
+  const row = await db
+    .prepare('SELECT shift FROM employees WHERE owner_sub = ?')
+    .bind(user.id)
+    .first<{ shift: string | null }>()
+  return row?.shift === 'owner'
 }
 
 /** Requires a signed-in user, a database, and the manager role. */
@@ -84,8 +141,6 @@ async function guard(
 ): Promise<Response | null> {
   const user = await authenticate(c.req.raw, c.env)
   if (!user) return c.json({ error: 'ต้องเข้าสู่ระบบด้วย LINE ก่อนใช้งาน' }, 401)
-  if (needManager && !canManage(c.req.raw, user, c.env))
-    return c.json({ error: 'หน้านี้สำหรับหัวหน้าทีมเท่านั้น' }, 403)
   if (!['GET', 'HEAD'].includes(c.req.method)) {
     const origin = c.req.header('Origin')
     const self = new URL(c.req.url).origin
@@ -94,6 +149,8 @@ async function guard(
   }
   if (!c.env.DB) return c.json({ error: 'ระบบยังไม่ได้ตั้งค่าฐานข้อมูล' }, 503)
   await ensureSchema(c.env.DB)
+  if (needManager && !(await isManagerOrOwner(c.req.raw, user, c.env, c.env.DB)))
+    return c.json({ error: 'หน้านี้สำหรับหัวหน้าทีมเท่านั้น' }, 403)
   c.set('user', user)
   c.set('db', c.env.DB)
   return null
@@ -106,15 +163,25 @@ function statusOf(
     weekday: number
     compareToToday: number
     startMinutes: number
+    lateMinutes: number
+    isHoliday: boolean
+    offOnHoly: boolean
+    hasSchedule: boolean
   },
 ): AttendanceStatus {
   if (member.day.records.length > 0 && member.day.inAt) {
-    return bangkokMinutes(member.day.inAt) > options.startMinutes
+    if (!options.hasSchedule) return 'on-time'
+    return bangkokMinutes(member.day.inAt) > options.startMinutes + options.lateMinutes
       ? 'late'
       : 'on-time'
   }
   if (options.onLeave) return 'leave'
   if (options.weekday === 0 || options.weekday === 6) return 'off'
+  if (options.hasSchedule && options.offOnHoly && options.isHoliday) return 'off'
+  if (!options.hasSchedule) {
+    if (options.compareToToday >= 0) return 'pending'
+    return 'pending'
+  }
   if (options.compareToToday >= 0) return 'pending'
   return 'absent'
 }
@@ -157,11 +224,22 @@ export function createApp(authenticate: Authenticate = currentUser) {
 
   app.get('/api/session', async (c) => {
     const user = await authenticate(c.req.raw, c.env)
+    let manage = false
+    if (user && c.env.DB) {
+      try {
+        await ensureSchema(c.env.DB)
+        manage = await isManagerOrOwner(c.req.raw, user, c.env, c.env.DB)
+      } catch {
+        manage = false
+      }
+    } else if (user) {
+      manage = identityMode(c.req.raw, c.env) === 'preview'
+    }
     return c.json({
       user,
       mode: identityMode(c.req.raw, c.env),
       database: Boolean(c.env.DB),
-      canManage: Boolean(user && canManage(c.req.raw, user, c.env)),
+      canManage: manage,
     })
   })
 
@@ -172,11 +250,16 @@ export function createApp(authenticate: Authenticate = currentUser) {
     if (denied) return denied
     await next()
   })
+  app.use('/api/attendance/*', async (c, next) => {
+    const denied = await guard(c, authenticate, false)
+    if (denied) return denied
+    await next()
+  })
 
   const loadState = async (c: Context<AppContext>) => {
     const user = c.get('user')
-    const result = await c
-      .get('db')
+    const db = c.get('db')
+    const result = await db
       .prepare(
         'SELECT id, kind, at, day, note FROM attendance WHERE owner_sub = ? ORDER BY at DESC LIMIT ?',
       )
@@ -186,10 +269,72 @@ export function createApp(authenticate: Authenticate = currentUser) {
     const days = summarizeDays(rows)
     const todayKey = dayKeyOf(Date.now())
     const today = days.find((entry) => entry.day === todayKey) ?? emptyDay(todayKey)
-    return { user, mode: identityMode(c.req.raw, c.env), today, days }
+    const employee = await db
+      .prepare('SELECT shift FROM employees WHERE owner_sub = ?')
+      .bind(user.id)
+      .first<{ shift: string | null }>()
+    return {
+      user,
+      mode: identityMode(c.req.raw, c.env),
+      shift: (employee?.shift as ShiftKey | null) ?? null,
+      today,
+      days,
+    }
   }
 
   app.get('/api/attendance', async (c) => c.json(await loadState(c)))
+
+  app.post('/api/attendance/push-summary', async (c) => {
+    const token = c.env.LINE_CHANNEL_ACCESS_TOKEN
+    if (!token)
+      return c.json({ error: 'ยังไม่ได้ตั้งค่า Messaging API' }, 503)
+    const user = c.get('user')
+    const db = c.get('db')
+    const month = monthKeyOf(Date.now())
+    const result = await db
+      .prepare(
+        'SELECT kind, at, day FROM attendance WHERE owner_sub = ? AND day >= ? AND day <= ? ORDER BY at',
+      )
+      .bind(user.id, `${month}-01`, lastDayOfMonth(month))
+      .all<{ kind: string; at: number; day: string }>()
+    const days = new Set(result.results.map((r) => r.day))
+    let minutes = 0
+    const byDay = new Map<string, { inAt: number | null; open: number | null }>()
+    for (const row of result.results) {
+      const entry = byDay.get(row.day) ?? { inAt: null, open: null }
+      if (row.kind === 'in') {
+        if (entry.open === null) {
+          entry.open = row.at
+          if (entry.inAt === null) entry.inAt = row.at
+        }
+      } else if (entry.open !== null) {
+        minutes += Math.max(0, row.at - entry.open)
+        entry.open = null
+      }
+      byDay.set(row.day, entry)
+    }
+    const totalMinutes = Math.round(minutes / 60_000)
+    const text = `สรุปรายเดือน ${month}: วันทำงาน ${days.size} วัน, รวม ${totalMinutes} นาที`
+    let response: Response
+    try {
+      response = await fetch('https://api.line.me/v2/bot/message/push', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          to: user.id,
+          messages: [{ type: 'text', text }],
+        }),
+      })
+    } catch {
+      return c.json({ error: 'เชื่อมต่อ LINE ไม่ได้' }, 502)
+    }
+    if (!response.ok) return c.json({ error: 'ส่งข้อความไม่สำเร็จ' }, 502)
+    await insertAudit(db, user.id, 'push_summary', month)
+    return c.json({ ok: true })
+  })
 
   app.post('/api/attendance', async (c) => {
     const parsed = readKind(await c.req.json().catch(() => null))
@@ -197,6 +342,29 @@ export function createApp(authenticate: Authenticate = currentUser) {
 
     const user = c.get('user')
     const db = c.get('db')
+
+    // Optional office geofence check.
+    const officeLat = await getSetting(db, 'office_lat')
+    const officeLon = await getSetting(db, 'office_lon')
+    const officeRadius = await getSetting(db, 'office_radius')
+    if (officeLat && officeLon && officeRadius && parsed.kind === 'in') {
+      if (parsed.lat === null || parsed.lon === null) {
+        return c.json({ error: 'กรุณาเปิด GPS เพื่อลงเวลา' }, 400)
+      }
+      const distance = haversine(
+        parsed.lat,
+        parsed.lon,
+        Number(officeLat),
+        Number(officeLon),
+      )
+      if (distance > Number(officeRadius)) {
+        return c.json(
+          { error: `คุณอยู่นอกพื้นที่อนุญาต (${Math.round(distance)} ม.)` },
+          403,
+        )
+      }
+    }
+
     const last = await db
       .prepare(
         'SELECT kind FROM attendance WHERE owner_sub = ? ORDER BY at DESC LIMIT 1',
@@ -226,8 +394,32 @@ export function createApp(authenticate: Authenticate = currentUser) {
       )
       .run()
     await upsertEmployee(db, user.id, user.name, user.picture)
+    await insertAudit(db, user.id, `punch_${parsed.kind}`, null)
 
     return c.json(await loadState(c), 201)
+  })
+
+  /* ------------------------- leave requests (employee) ---------------------- */
+
+  app.post('/api/attendance/leave-request', async (c) => {
+    const denied = await guard(c, authenticate, false)
+    if (denied) return denied
+    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null
+    if (!body || typeof body.day !== 'string' || !isDayKey(body.day))
+      return c.json({ error: 'ข้อมูลการขอลาไม่ถูกต้อง' }, 400)
+    const reason =
+      typeof body.reason === 'string' ? body.reason.trim().slice(0, 200) : null
+    const db = c.get('db')
+    const user = c.get('user')
+    await db
+      .prepare(
+        'INSERT INTO leave_requests (id, owner_sub, day, reason, status, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      )
+      .bind(crypto.randomUUID(), user.id, body.day, reason, 'pending', Date.now())
+      .run()
+    await upsertEmployee(db, user.id, user.name, user.picture)
+    await insertAudit(db, user.id, 'leave_requested', `${body.day}`)
+    return c.json({ ok: true })
   })
 
   /* ------------------------------- team report ------------------------------ */
@@ -248,51 +440,133 @@ export function createApp(authenticate: Authenticate = currentUser) {
     month: string,
   ): Promise<TeamReport> => {
     const db = c.get('db')
-    const [employees, monthRows, leaveRows, savedStart] = await Promise.all([
-      db
-        .prepare('SELECT owner_sub, name, picture FROM employees ORDER BY name')
-        .all<EmployeeRow>(),
-      db
-        .prepare(
-          'SELECT owner_sub, id, kind, at, day, note FROM attendance WHERE day >= ? AND day <= ? ORDER BY at',
-        )
-        .bind(`${month}-01`, lastDayOfMonth(month))
-        .all<TeamRow>(),
-      db
-        .prepare('SELECT owner_sub FROM leaves WHERE day = ?')
-        .bind(date)
-        .all<{ owner_sub: string }>(),
-      getSetting(db, WORK_START_KEY),
-    ])
+    const [employees, monthRows, leaveRows, holidayRows, savedStart, officeLat, officeLon, officeRadius] =
+      await Promise.all([
+        db
+          .prepare('SELECT owner_sub, name, picture, shift FROM employees ORDER BY name')
+          .all<EmployeeRow>(),
+        db
+          .prepare(
+            'SELECT owner_sub, id, kind, at, day, note FROM attendance WHERE day >= ? AND day <= ? ORDER BY at',
+          )
+          .bind(`${month}-01`, lastDayOfMonth(month))
+          .all<TeamRow>(),
+        db
+          .prepare('SELECT owner_sub FROM leaves WHERE day = ?')
+          .bind(date)
+          .all<{ owner_sub: string }>(),
+        db
+          .prepare('SELECT day FROM holidays WHERE day >= ? AND day <= ?')
+          .bind(`${month}-01`, lastDayOfMonth(month))
+          .all<{ day: string }>(),
+        getSetting(db, WORK_START_KEY),
+        getSetting(db, 'office_lat'),
+        getSetting(db, 'office_lon'),
+        getSetting(db, 'office_radius'),
+      ])
 
     const candidate = savedStart ?? c.env.WORK_START_TIME ?? WORK_START_DEFAULT
     const workStart = TIME_PATTERN.test(candidate) ? candidate : WORK_START_DEFAULT
     const startMinutes = parseTime(workStart)
     const onLeave = new Set(leaveRows.results.map((row) => row.owner_sub))
+    const manualHolidays = new Set(holidayRows.results.map((row) => row.day))
     const todayKey = dayKeyOf(Date.now())
     const weekday = weekdayOf(date)
     const compareToToday = date.localeCompare(todayKey)
 
     const rows = monthRows.results
+    const shiftConfig = (shift: string | null) => {
+      const key = shift ?? 'standard'
+      if (key === 'standard')
+        return {
+          start: workStart,
+          late: 0,
+          forcedOut: null as string | null,
+          offOnHoly: true,
+          hasSchedule: true,
+        }
+      const fixed: Record<string, { start: string; late: number; forcedOut: string | null; offOnHoly: boolean; hasSchedule: boolean }> = {
+        back: { start: '05:30', late: 10, forcedOut: '12:00', offOnHoly: true, hasSchedule: true },
+        cashier_am: { start: '05:30', late: 10, forcedOut: '16:00', offOnHoly: false, hasSchedule: true },
+        cashier_pm: { start: '10:00', late: 10, forcedOut: '20:00', offOnHoly: true, hasSchedule: true },
+        cleaner: { start: '10:00', late: 10, forcedOut: '16:00', offOnHoly: true, hasSchedule: true },
+        manager: { start: '05:00', late: 60, forcedOut: '20:00', offOnHoly: true, hasSchedule: true },
+        owner: { start: '', late: 0, forcedOut: null, offOnHoly: false, hasSchedule: false },
+      }
+      return fixed[key] ?? fixed.manager!
+    }
+    const capMinutes = (day: DaySummary, cfg: ReturnType<typeof shiftConfig>): number => {
+      if (!cfg.hasSchedule || !cfg.forcedOut) return day.minutes
+      const forcedMin = parseTime(cfg.forcedOut)
+      const dayStart = Date.parse(`${day.day}T00:00:00+07:00`)
+      const forcedTs = dayStart + forcedMin * 60_000
+      let totalMs = 0
+      let open: number | null = null
+      for (const r of [...day.records].sort((a, b) => a.at - b.at)) {
+        if (r.kind === 'in') {
+          if (open === null) open = r.at
+        } else if (open !== null) {
+          const out = Math.min(r.at, forcedTs)
+          if (out > open) totalMs += out - open
+          open = null
+        }
+      }
+      if (open !== null) {
+        const closeAt = Math.min(Date.now(), forcedTs)
+        if (closeAt > open) totalMs += closeAt - open
+      }
+      return Math.round(totalMs / 60_000)
+    }
+    const otMinutes = (day: DaySummary, cfg: ReturnType<typeof shiftConfig>): number => {
+      if (!cfg.hasSchedule || !cfg.forcedOut) return 0
+      const forcedMin = parseTime(cfg.forcedOut)
+      const dayStart = Date.parse(`${day.day}T00:00:00+07:00`)
+      const forcedTs = dayStart + forcedMin * 60_000
+      let totalMs = 0
+      let open: number | null = null
+      for (const r of [...day.records].sort((a, b) => a.at - b.at)) {
+        if (r.kind === 'in') {
+          if (open === null) open = r.at
+        } else if (open !== null) {
+          const start = Math.max(open, forcedTs)
+          if (r.at > start) totalMs += r.at - start
+          open = null
+        }
+      }
+      return Math.round(totalMs / 60_000)
+    }
     const members: TeamMember[] = employees.results.map((employee) => {
       const ownRows = rows.filter((row) => row.owner_sub === employee.owner_sub)
       const dayRows = ownRows.filter((row) => row.day === date)
       const monthDays = summarizeDays(ownRows)
-      const day = dayRows.length > 0 ? summarizeDay(date, dayRows) : emptyDay(date)
+      const rawDay = dayRows.length > 0 ? summarizeDay(date, dayRows) : emptyDay(date)
+      const cfg = shiftConfig(employee.shift)
+      const dayMinutes = capMinutes(rawDay, cfg)
+      const dayOt = otMinutes(rawDay, cfg)
+      const day = { ...rawDay, minutes: dayMinutes, otMinutes: dayOt, openSince: cfg.forcedOut && rawDay.openSince && Date.now() >= Date.parse(`${date}T00:00:00+07:00`) + parseTime(cfg.forcedOut) * 60_000 ? null : rawDay.openSince }
+      const monthMinutes = monthDays.reduce((sum, entry) => sum + capMinutes(entry, cfg), 0)
+      const monthOt = monthDays.reduce((sum, entry) => sum + otMinutes(entry, cfg), 0)
+      const shiftStartMinutes = cfg.hasSchedule ? parseTime(cfg.start) : startMinutes
       return {
         id: employee.owner_sub,
         name: employee.name,
         ...(employee.picture ? { picture: employee.picture } : {}),
+        shift: (employee.shift as TeamMember['shift']) ?? null,
         day,
         month: {
-          minutes: monthDays.reduce((sum, entry) => sum + entry.minutes, 0),
+          minutes: monthMinutes,
+          otMinutes: monthOt,
           days: monthDays.filter((entry) => entry.records.length > 0).length,
         },
         status: statusOf({ day }, {
           onLeave: onLeave.has(employee.owner_sub),
           weekday,
           compareToToday,
-          startMinutes,
+          startMinutes: shiftStartMinutes,
+          lateMinutes: cfg.late,
+          isHoliday: isWanPhra(date) || manualHolidays.has(date),
+          offOnHoly: cfg.offOnHoly,
+          hasSchedule: cfg.hasSchedule,
         }),
       }
     })
@@ -317,6 +591,11 @@ export function createApp(authenticate: Authenticate = currentUser) {
       month,
       mode: identityMode(c.req.raw, c.env),
       workStart,
+      office: {
+        lat: officeLat ? Number(officeLat) : null,
+        lon: officeLon ? Number(officeLon) : null,
+        radius: officeRadius ? Number(officeRadius) : null,
+      },
       members,
       totals: {
         staff: members.length,
@@ -327,6 +606,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
         leave: count('leave'),
         dayMinutes: members.reduce((sum, member) => sum + member.day.minutes, 0),
         monthMinutes: members.reduce((sum, member) => sum + member.month.minutes, 0),
+        monthOtMinutes: members.reduce((sum, member) => sum + member.month.otMinutes, 0),
       },
     }
   }
@@ -382,21 +662,267 @@ export function createApp(authenticate: Authenticate = currentUser) {
         .bind(record.memberId, record.day)
         .run()
     }
+    await insertAudit(
+      db,
+      c.get('user').id,
+      record.leave ? 'leave_set' : 'leave_cleared',
+      `${record.memberId} ${record.day}`,
+    )
     return c.json({ ok: true })
+  })
+
+  app.put('/api/team/employee', async (c) => {
+    const body: unknown = await c.req.json().catch(() => null)
+    if (!body || typeof body !== 'object' || Array.isArray(body))
+      return c.json({ error: 'ข้อมูลพนักงานไม่ถูกต้อง' }, 400)
+    const record = body as Record<string, unknown>
+    if (Object.keys(record).some((key) => !['memberId', 'shift'].includes(key)))
+      return c.json({ error: 'ข้อมูลพนักงานไม่ถูกต้อง' }, 400)
+    if (typeof record.memberId !== 'string')
+      return c.json({ error: 'ข้อมูลพนักงานไม่ถูกต้อง' }, 400)
+    const allowedShifts = new Set([
+      'standard',
+      'back',
+      'cashier_am',
+      'cashier_pm',
+      'cleaner',
+      'manager',
+      'owner',
+    ])
+    if (typeof record.shift !== 'string' || !allowedShifts.has(record.shift))
+      return c.json({ error: 'ประเภทกะไม่ถูกต้อง' }, 400)
+
+    const db = c.get('db')
+    const employee = await db
+      .prepare('SELECT owner_sub FROM employees WHERE owner_sub = ?')
+      .bind(record.memberId)
+      .first<{ owner_sub: string }>()
+    if (!employee) return c.json({ error: 'ไม่พบพนักงานคนนี้' }, 404)
+
+    await setEmployeeShift(db, record.memberId, record.shift)
+    await insertAudit(
+      db,
+      c.get('user').id,
+      'shift_changed',
+      `${record.memberId} -> ${record.shift}`,
+    )
+    return c.json({ ok: true })
+  })
+
+  app.delete('/api/team/record/:id', async (c) => {
+    const id = c.req.param('id')
+    const db = c.get('db')
+    const row = await db
+      .prepare('SELECT owner_sub FROM attendance WHERE id = ?')
+      .bind(id)
+      .first<{ owner_sub: string }>()
+    if (!row) return c.json({ error: 'ไม่พบรายการ' }, 404)
+    await db.prepare('DELETE FROM attendance WHERE id = ?').bind(id).run()
+    await insertAudit(db, c.get('user').id, 'record_deleted', `${row.owner_sub} ${id}`)
+    return c.json({ ok: true })
+  })
+
+  app.get('/api/team/audit', async (c) => {
+    const db = c.get('db')
+    const entries = await getRecentAudit(db, 50)
+    return c.json({ entries })
   })
 
   app.put('/api/team/settings', async (c) => {
     const body: unknown = await c.req.json().catch(() => null)
     if (!body || typeof body !== 'object' || Array.isArray(body))
-      return c.json({ error: 'รูปแบบเวลาไม่ถูกต้อง (HH:MM)' }, 400)
+      return c.json({ error: 'ข้อมูลการตั้งค่าไม่ถูกต้อง' }, 400)
     const record = body as Record<string, unknown>
-    if (Object.keys(record).some((key) => key !== 'workStart'))
-      return c.json({ error: 'รูปแบบเวลาไม่ถูกต้อง (HH:MM)' }, 400)
-    if (typeof record.workStart !== 'string' || !TIME_PATTERN.test(record.workStart))
-      return c.json({ error: 'รูปแบบเวลาไม่ถูกต้อง (HH:MM)' }, 400)
+    const allowed = new Set([
+      'workStart',
+      'officeLat',
+      'officeLon',
+      'officeRadius',
+    ])
+    if (Object.keys(record).some((key) => !allowed.has(key)))
+      return c.json({ error: 'ข้อมูลการตั้งค่าไม่ถูกต้อง' }, 400)
 
-    await setSetting(c.get('db'), WORK_START_KEY, record.workStart)
-    return c.json({ ok: true, workStart: record.workStart })
+    const db = c.get('db')
+    const user = c.get('user')
+    if (record.workStart !== undefined) {
+      if (typeof record.workStart !== 'string' || !TIME_PATTERN.test(record.workStart))
+        return c.json({ error: 'รูปแบบเวลาไม่ถูกต้อง (HH:MM)' }, 400)
+      await setSetting(db, WORK_START_KEY, record.workStart)
+      await insertAudit(db, user.id, 'work_start_changed', record.workStart)
+    }
+    if (record.officeLat !== undefined) {
+      if (typeof record.officeLat !== 'number' || !Number.isFinite(record.officeLat))
+        return c.json({ error: 'พิกัดไม่ถูกต้อง' }, 400)
+      await setSetting(db, 'office_lat', String(record.officeLat))
+    }
+    if (record.officeLon !== undefined) {
+      if (typeof record.officeLon !== 'number' || !Number.isFinite(record.officeLon))
+        return c.json({ error: 'พิกัดไม่ถูกต้อง' }, 400)
+      await setSetting(db, 'office_lon', String(record.officeLon))
+    }
+    if (record.officeRadius !== undefined) {
+      if (
+        typeof record.officeRadius !== 'number' ||
+        !Number.isFinite(record.officeRadius) ||
+        record.officeRadius < 0
+      )
+        return c.json({ error: 'รัศมีไม่ถูกต้อง' }, 400)
+      await setSetting(db, 'office_radius', String(record.officeRadius))
+    }
+    if (record.officeLat !== undefined || record.officeLon !== undefined || record.officeRadius !== undefined) {
+      await insertAudit(db, user.id, 'office_settings_changed', null)
+    }
+
+    return c.json({ ok: true })
+  })
+
+  /* ------------------------ leave requests (manager) ------------------------ */
+
+  app.get('/api/team/leave-requests', async (c) => {
+    const denied = await guard(c, authenticate, true)
+    if (denied) return denied
+    const db = c.get('db')
+    const result = await db
+      .prepare(
+        `SELECT lr.id, lr.owner_sub, lr.day, lr.reason, lr.status, lr.created_at,
+                lr.decision_note AS decisionNote,
+                e.name AS name, e.picture AS picture
+         FROM leave_requests lr
+         LEFT JOIN employees e ON e.owner_sub = lr.owner_sub
+         ORDER BY lr.created_at DESC LIMIT 50`,
+      )
+      .all<{
+        id: string
+        owner_sub: string
+        day: string
+        reason: string | null
+        status: string
+        created_at: number
+        decisionNote: string | null
+        name: string | null
+        picture: string | null
+      }>()
+    return c.json({ requests: result.results })
+  })
+
+  app.post('/api/team/leave-request/decide', async (c) => {
+    const denied = await guard(c, authenticate, true)
+    if (denied) return denied
+    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null
+    if (
+      !body ||
+      typeof body.id !== 'string' ||
+      typeof body.approve !== 'boolean'
+    )
+      return c.json({ error: 'ข้อมูลการตัดสินไม่ถูกต้อง' }, 400)
+    const note =
+      typeof body.note === 'string' ? body.note.trim().slice(0, 200) : null
+    const db = c.get('db')
+    const user = c.get('user')
+    const row = await db
+      .prepare('SELECT owner_sub, day, status FROM leave_requests WHERE id = ?')
+      .bind(body.id)
+      .first<{ owner_sub: string; day: string; status: string }>()
+    if (!row) return c.json({ error: 'ไม่พบคำขอ' }, 404)
+    if (row.status !== 'pending')
+      return c.json({ error: 'คำขอนี้ตัดสินแล้ว' }, 409)
+    const status = body.approve ? 'approved' : 'rejected'
+    await db
+      .prepare(
+        'UPDATE leave_requests SET status = ?, decided_by = ?, decided_at = ?, decision_note = ? WHERE id = ?',
+      )
+      .bind(status, user.id, Date.now(), note, body.id)
+      .run()
+    if (body.approve) {
+      await db
+        .prepare(
+          'INSERT OR REPLACE INTO leaves (owner_sub, day, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(row.owner_sub, row.day, Date.now())
+        .run()
+    }
+    await insertAudit(db, user.id, `leave_${status}`, `${row.owner_sub} ${row.day}`)
+    return c.json({ ok: true })
+  })
+
+  /* ------------------------------ holidays --------------------------------- */
+
+  app.get('/api/team/holidays', async (c) => {
+    const denied = await guard(c, authenticate, true)
+    if (denied) return denied
+    const db = c.get('db')
+    const month = c.req.query('month')
+    let query = 'SELECT day, note, created_at FROM holidays ORDER BY day'
+    const binds: string[] = []
+    if (month && /^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+      query = 'SELECT day, note, created_at FROM holidays WHERE day >= ? AND day <= ? ORDER BY day'
+      binds.push(`${month}-01`, lastDayOfMonth(month))
+    }
+    const stmt = db.prepare(query)
+    const result = binds.length ? await stmt.bind(...binds).all() : await stmt.all()
+    return c.json({ holidays: result.results })
+  })
+
+  app.post('/api/team/holiday', async (c) => {
+    const denied = await guard(c, authenticate, true)
+    if (denied) return denied
+    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null
+    if (!body || typeof body.day !== 'string' || !isDayKey(body.day))
+      return c.json({ error: 'วันที่ไม่ถูกต้อง' }, 400)
+    const note = typeof body.note === 'string' ? body.note.trim().slice(0, 100) : null
+    const db = c.get('db')
+    await db
+      .prepare(
+        'INSERT OR REPLACE INTO holidays (day, note, created_at) VALUES (?, ?, ?)',
+      )
+      .bind(body.day, note, Date.now())
+      .run()
+    await insertAudit(db, c.get('user').id, 'holiday_set', body.day)
+    return c.json({ ok: true })
+  })
+
+  app.delete('/api/team/holiday/:day', async (c) => {
+    const denied = await guard(c, authenticate, true)
+    if (denied) return denied
+    const day = c.req.param('day')
+    if (!isDayKey(day)) return c.json({ error: 'วันที่ไม่ถูกต้อง' }, 400)
+    const db = c.get('db')
+    await db.prepare('DELETE FROM holidays WHERE day = ?').bind(day).run()
+    await insertAudit(db, c.get('user').id, 'holiday_deleted', day)
+    return c.json({ ok: true })
+  })
+
+  /* --------------------------- daily notify (10:30) -------------------------- */
+
+  app.post('/api/team/notify-daily', async (c) => {
+    const denied = await guard(c, authenticate, true)
+    if (denied) return denied
+    const token = c.env.LINE_CHANNEL_ACCESS_TOKEN
+    if (!token) return c.json({ error: 'ยังไม่ได้ตั้งค่า Messaging API' }, 503)
+    const db = c.get('db')
+    const user = c.get('user')
+    const today = dayKeyOf(Date.now())
+    const report = await buildReport(c, today, today.slice(0, 7))
+    const late = report.members.filter((m) => m.status === 'late')
+    const absent = report.members.filter((m) => m.status === 'absent')
+    const text = [
+      `สรุปประจำวัน ${today}`,
+      `มาสาย ${late.length} คน: ${late.map((m) => m.name).join(', ') || '-'}`,
+      `ขาด ${absent.length} คน: ${absent.map((m) => m.name).join(', ') || '-'}`,
+    ].join('\n')
+    let response: Response
+    try {
+      response = await fetch('https://api.line.me/v2/bot/message/push', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ to: user.id, messages: [{ type: 'text', text }] }),
+      })
+    } catch {
+      return c.json({ error: 'เชื่อมต่อ LINE ไม่ได้' }, 502)
+    }
+    if (!response.ok) return c.json({ error: 'ส่งข้อความไม่สำเร็จ' }, 502)
+    await insertAudit(db, user.id, 'daily_notify', today)
+    return c.json({ ok: true })
   })
 
   app.notFound((c) =>

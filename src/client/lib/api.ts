@@ -50,10 +50,16 @@ export async function getAttendance(token: string | null): Promise<AttendanceSta
 export async function punch(
   token: string | null,
   kind: PunchKind,
+  coords?: { lat: number; lon: number },
 ): Promise<AttendanceState> {
+  const body: { kind: PunchKind; lat?: number; lon?: number } = { kind }
+  if (coords) {
+    body.lat = coords.lat
+    body.lon = coords.lon
+  }
   const response = await fetch(
     '/api/attendance',
-    request(token, { method: 'POST', body: JSON.stringify({ kind }) }),
+    request(token, { method: 'POST', body: JSON.stringify(body) }),
   )
   return readJson<AttendanceState>(response)
 }
@@ -66,6 +72,29 @@ export async function getTeamReport(
   const query = new URLSearchParams({ date, month })
   const response = await fetch(`/api/team?${query}`, request(token))
   return readJson<TeamReport>(response)
+}
+
+export async function saveEmployeeShift(
+  token: string | null,
+  memberId: string,
+  shift: string,
+): Promise<void> {
+  const response = await fetch(
+    '/api/team/employee',
+    request(token, { method: 'PUT', body: JSON.stringify({ memberId, shift }) }),
+  )
+  await readJson<{ ok: boolean }>(response)
+}
+
+export async function deleteAttendanceRecord(
+  token: string | null,
+  id: string,
+): Promise<void> {
+  const response = await fetch(
+    `/api/team/record/${encodeURIComponent(id)}`,
+    request(token, { method: 'DELETE' }),
+  )
+  await readJson<{ ok: boolean }>(response)
 }
 
 export async function setMemberLeave(
@@ -86,6 +115,116 @@ export async function saveWorkStart(
   const response = await fetch(
     '/api/team/settings',
     request(token, { method: 'PUT', body: JSON.stringify({ workStart }) }),
+  )
+  await readJson<{ ok: boolean }>(response)
+}
+
+export async function saveOfficeSettings(
+  token: string | null,
+  office: { lat: number; lon: number; radius: number },
+): Promise<void> {
+  const response = await fetch(
+    '/api/team/settings',
+    request(token, {
+      method: 'PUT',
+      body: JSON.stringify({
+        officeLat: office.lat,
+        officeLon: office.lon,
+        officeRadius: office.radius,
+      }),
+    }),
+  )
+  await readJson<{ ok: boolean }>(response)
+}
+
+export type AuditEntry = {
+  id: string
+  actor: string
+  action: string
+  detail: string | null
+  at: number
+}
+
+export async function getAuditLog(token: string | null): Promise<AuditEntry[]> {
+  const response = await fetch('/api/team/audit', request(token))
+  const body = await readJson<{ entries: AuditEntry[] }>(response)
+  return body.entries
+}
+
+export async function requestLeave(
+  token: string | null,
+  day: string,
+  reason?: string,
+): Promise<void> {
+  const response = await fetch(
+    '/api/attendance/leave-request',
+    request(token, { method: 'POST', body: JSON.stringify({ day, reason }) }),
+  )
+  await readJson<{ ok: boolean }>(response)
+}
+
+export async function getLeaveRequests(
+  token: string | null,
+): Promise<
+  { id: string; owner_sub: string; day: string; reason: string | null; status: string; created_at: number; decisionNote: string | null; name: string | null; picture: string | null }[]
+> {
+  const response = await fetch('/api/team/leave-requests', request(token))
+  const body = await readJson<{ requests: any[] }>(response)
+  return body.requests
+}
+
+export async function decideLeaveRequest(
+  token: string | null,
+  id: string,
+  approve: boolean,
+  note?: string,
+): Promise<void> {
+  const response = await fetch(
+    '/api/team/leave-request/decide',
+    request(token, { method: 'POST', body: JSON.stringify({ id, approve, note }) }),
+  )
+  await readJson<{ ok: boolean }>(response)
+}
+
+export async function getHolidays(
+  token: string | null,
+  month?: string,
+): Promise<{ day: string; note: string | null; created_at: number }[]> {
+  const query = month ? `?month=${encodeURIComponent(month)}` : ''
+  const response = await fetch(`/api/team/holidays${query}`, request(token))
+  const body = await readJson<{ holidays: any[] }>(response)
+  return body.holidays
+}
+
+export async function saveHoliday(
+  token: string | null,
+  day: string,
+  note?: string,
+): Promise<void> {
+  const response = await fetch(
+    '/api/team/holiday',
+    request(token, { method: 'POST', body: JSON.stringify({ day, note }) }),
+  )
+  await readJson<{ ok: boolean }>(response)
+}
+
+export async function deleteHoliday(token: string | null, day: string): Promise<void> {
+  const response = await fetch(
+    `/api/team/holiday/${encodeURIComponent(day)}`,
+    request(token, { method: 'DELETE' }),
+  )
+  await readJson<{ ok: boolean }>(response)
+}
+
+export async function notifyDaily(token: string | null): Promise<void> {
+  const response = await fetch('/api/team/notify-daily', request(token, { method: 'POST' }))
+  await readJson<{ ok: boolean }>(response)
+}
+
+export async function pushMonthlySummary(token: string | null): Promise<void> {
+  const response = await fetch(
+    '/api/attendance/push-summary',
+    request(token, { method: 'POST' }),
   )
   await readJson<{ ok: boolean }>(response)
 }
