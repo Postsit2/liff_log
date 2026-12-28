@@ -114,6 +114,7 @@ export function App() {
   // A ref lock stops double taps from sending two punches at once.
   const busy = useRef(false)
   const selfieInputRef = useRef<HTMLInputElement>(null)
+  const [cameraBlocked, setCameraBlocked] = useState(false)
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000)
@@ -250,6 +251,22 @@ export function App() {
       }
       img.src = url
     })
+  }, [])
+
+  const tryCamera = useCallback(async () => {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraBlocked(true)
+      return
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user' },
+      })
+      stream.getTracks().forEach((track) => track.stop())
+      selfieInputRef.current?.click()
+    } catch {
+      setCameraBlocked(true)
+    }
   }, [])
 
   const handleSelfieChange = useCallback(
@@ -446,7 +463,7 @@ export function App() {
                   <>
                   <button
                     type="button"
-                    onClick={() => selfieInputRef.current?.click()}
+                    onClick={() => void tryCamera()}
                     className="inline-flex h-14 w-full max-w-[330px] items-center justify-center gap-2.5 rounded-[20px] bg-gradient-to-r from-[#08D964] to-[#04A845] text-[14.5px] font-extrabold text-white shadow-[0_22px_44px_-20px_rgba(4,168,69,0.9)] transition active:scale-[0.985] disabled:opacity-60"
                     disabled={pending !== null}
                   >
@@ -457,14 +474,16 @@ export function App() {
                     )}
                                         ลงเวลาเข้างาน
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => void handlePunch('in', undefined, true)}
-                    disabled={pending !== null}
-                    className="mt-1 text-[11px] font-semibold text-slate-400 underline transition hover:text-slate-600 disabled:opacity-60"
-                  >
-                    ลงเวลาโดยไม่ใช้กล้อง (กรณีกล้องใช้ไม่ได้)
-                  </button>
+                  {cameraBlocked && (
+                    <button
+                      type="button"
+                      onClick={() => void handlePunch('in', undefined, true)}
+                      disabled={pending !== null}
+                      className="mt-2 text-[11px] font-semibold text-rose-500 underline transition hover:text-rose-700 disabled:opacity-60"
+                    >
+                      กล้องใช้ไม่ได้ — ลงเวลาโดยไม่มีรูป
+                    </button>
+                  )}
                   </>
                 )}
 
