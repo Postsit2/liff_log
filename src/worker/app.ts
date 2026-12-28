@@ -366,8 +366,8 @@ export function createApp(authenticate: Authenticate = currentUser) {
       if (!photoFile) return c.json({ error: 'กรุณาถ่าย selfie เพื่อลงเวลา' }, 400)
       if (!photoFile.type.startsWith('image/'))
         return c.json({ error: 'ไฟล์ต้องเป็นรูปภาพ' }, 400)
-      if (photoFile.size > 2 * 1024 * 1024)
-        return c.json({ error: 'ไฟล์ใหญ่เกิน 2MB' }, 400)
+      if (photoFile.size > 5 * 1024 * 1024)
+        return c.json({ error: 'ไฟล์ใหญ่เกิน 5MB' }, 400)
     }
 
     const now = Date.now()

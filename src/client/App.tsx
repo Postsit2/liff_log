@@ -215,7 +215,7 @@ export function App() {
       const url = URL.createObjectURL(file)
       img.onload = () => {
         URL.revokeObjectURL(url)
-        const maxDim = 1024
+        const maxDim = 640
         let { width, height } = img
         if (width > height && width > maxDim) {
           height = Math.round((height * maxDim) / width)
@@ -242,7 +242,7 @@ export function App() {
             resolve(new File([blob], file.name.replace(/\.[^.]+$/, '.jpg'), { type: 'image/jpeg' }))
           },
           'image/jpeg',
-          0.75,
+          0.6,
         )
       }
       img.onerror = () => {
