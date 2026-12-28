@@ -132,6 +132,7 @@ export function App() {
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const [cameraBlocked, setCameraBlocked] = useState(false)
   const [autoPrompt, setAutoPrompt] = useState<PunchKind | null>(null)
+  const [autoSuccess, setAutoSuccess] = useState(false)
   const autoAttempted = useRef(false)
 
   useEffect(() => {
@@ -790,6 +791,24 @@ export function App() {
           </div>
         )}
       </div>
+    {autoSuccess && (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+        <div className="w-full max-w-sm rounded-2xl bg-white p-6 text-center shadow-xl">
+          <div className="mx-auto flex size-16 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">
+            <CheckCircle2 className="size-8" />
+          </div>
+          <p className="mt-3 text-[16px] font-extrabold text-slate-800">ลงเวลาสำเร็จแล้ว</p>
+          <p className="mt-1 text-[12px] text-slate-500">คุณลงเวลาเข้า/ออกงานเรียบร้อยแล้ว</p>
+          <button
+            type="button"
+            onClick={() => setAutoSuccess(false)}
+            className="mt-4 inline-flex h-11 w-full items-center justify-center rounded-2xl bg-[#06C755] text-[13px] font-extrabold text-white transition hover:bg-[#05b34c]"
+          >
+            ปิด
+          </button>
+        </div>
+      </div>
+    )}
     {autoPrompt && (
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
         <div className="w-full max-w-sm rounded-2xl bg-white p-5 text-center shadow-xl">
@@ -813,6 +832,7 @@ export function App() {
               const kind = autoPrompt
               setAutoPrompt(null)
               await handlePunch(kind, undefined, kind === 'in')
+              setAutoSuccess(true)
             }}
             className="mt-4 inline-flex h-11 w-full items-center justify-center rounded-2xl bg-[#06C755] text-[13px] font-extrabold text-white transition hover:bg-[#05b34c]"
           >
