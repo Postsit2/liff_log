@@ -342,6 +342,14 @@ export function App() {
                 ใน LINE Console → LIFF → app → Scope
               </p>
             )}
+            {import.meta.env.VITE_LIFF_ID && (
+              <a
+                href={`https://liff.line.me/${import.meta.env.VITE_LIFF_ID}`}
+                className="mt-4 inline-flex h-11 items-center justify-center gap-2 rounded-2xl bg-[#06C755] px-5 text-[12.5px] font-bold text-white transition hover:bg-[#05b34c]"
+              >
+                เปิดใน LINE
+              </a>
+            )}
             <button
               type="button"
               onClick={() => window.location.reload()}
