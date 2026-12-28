@@ -284,58 +284,6 @@ export function createApp(authenticate: Authenticate = currentUser) {
 
   app.get('/api/attendance', async (c) => c.json(await loadState(c)))
 
-  app.post('/api/attendance/push-summary', async (c) => {
-    const token = c.env.LINE_CHANNEL_ACCESS_TOKEN
-    if (!token)
-      return c.json({ error: 'ยังไม่ได้ตั้งค่า Messaging API' }, 503)
-    const user = c.get('user')
-    const db = c.get('db')
-    const month = monthKeyOf(Date.now())
-    const result = await db
-      .prepare(
-        'SELECT kind, at, day FROM attendance WHERE owner_sub = ? AND day >= ? AND day <= ? ORDER BY at',
-      )
-      .bind(user.id, `${month}-01`, lastDayOfMonth(month))
-      .all<{ kind: string; at: number; day: string }>()
-    const days = new Set(result.results.map((r) => r.day))
-    let minutes = 0
-    const byDay = new Map<string, { inAt: number | null; open: number | null }>()
-    for (const row of result.results) {
-      const entry = byDay.get(row.day) ?? { inAt: null, open: null }
-      if (row.kind === 'in') {
-        if (entry.open === null) {
-          entry.open = row.at
-          if (entry.inAt === null) entry.inAt = row.at
-        }
-      } else if (entry.open !== null) {
-        minutes += Math.max(0, row.at - entry.open)
-        entry.open = null
-      }
-      byDay.set(row.day, entry)
-    }
-    const totalMinutes = Math.round(minutes / 60_000)
-    const text = `สรุปรายเดือน ${month}: วันทำงาน ${days.size} วัน, รวม ${totalMinutes} นาที`
-    let response: Response
-    try {
-      response = await fetch('https://api.line.me/v2/bot/message/push', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          to: user.id,
-          messages: [{ type: 'text', text }],
-        }),
-      })
-    } catch {
-      return c.json({ error: 'เชื่อมต่อ LINE ไม่ได้' }, 502)
-    }
-    if (!response.ok) return c.json({ error: 'ส่งข้อความไม่สำเร็จ' }, 502)
-    await insertAudit(db, user.id, 'push_summary', month)
-    return c.json({ ok: true })
-  })
-
   app.post('/api/attendance', async (c) => {
     const user = c.get('user')
     const db = c.get('db')
@@ -489,6 +437,29 @@ export function createApp(authenticate: Authenticate = currentUser) {
     obj.writeHttpMetadata(headers)
     if (!headers.get('content-type')) headers.set('content-type', 'image/jpeg')
     return new Response(obj.body, { headers })
+  })
+
+  app.get('/api/attendance/leave-requests', async (c) => {
+    const denied = await guard(c, authenticate, false)
+    if (denied) return denied
+    const user = c.get('user')
+    const db = c.get('db')
+    const result = await db
+      .prepare(
+        'SELECT id, day, reason, status, created_at, decided_by, decided_at, decision_note FROM leave_requests WHERE owner_sub = ? ORDER BY created_at DESC LIMIT 50',
+      )
+      .bind(user.id)
+      .all<{
+        id: string
+        day: string
+        reason: string | null
+        status: string
+        created_at: number
+        decided_by: string | null
+        decided_at: number | null
+        decision_note: string | null
+      }>()
+    return c.json(result.results)
   })
 
   app.post('/api/attendance/leave-request', async (c) => {

@@ -18,7 +18,7 @@ import type {
   Session,
 } from '../shared/types'
 import { connectLiff, type LiffProfile } from './lib/liff'
-import { getAttendance, getSession, punch, pushMonthlySummary, requestLeave } from './lib/api'
+import { getAttendance, getOwnLeaveRequests, getSession, punch, requestLeave } from './lib/api'
 import {
   clockNow,
   clockTime,
@@ -107,6 +107,9 @@ export function App() {
   const [leaveDay, setLeaveDay] = useState('')
   const [leaveReason, setLeaveReason] = useState('')
   const [leaveSending, setLeaveSending] = useState(false)
+  const [myLeaveRequests, setMyLeaveRequests] = useState<
+    { id: string; day: string; reason: string | null; status: string; created_at: number; decision_note: string | null }[]
+  >([])
   const [now, setNow] = useState(() => Date.now())
   // A ref lock stops double taps from sending two punches at once.
   const busy = useRef(false)
@@ -137,7 +140,14 @@ export function App() {
         if (cancelled) return
         setToken(idToken)
         setSession(current)
-        if (current.user) setState(await getAttendance(idToken))
+        if (current.user) {
+          setState(await getAttendance(idToken))
+          try {
+            setMyLeaveRequests(await getOwnLeaveRequests(idToken))
+          } catch {
+            // ignore
+          }
+        }
       } catch (caught) {
         if (!cancelled) setError(messageOf(caught))
       } finally {
@@ -485,20 +495,6 @@ export function App() {
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    await pushMonthlySummary(token)
-                    setNotice('ส่งสรุปรายเดือนทาง LINE แล้ว')
-                  } catch (caught) {
-                    setError(messageOf(caught))
-                  }
-                }}
-                className="mt-3 flex h-10 w-full items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white/80 text-[12px] font-bold text-slate-600 transition hover:bg-white"
-              >
-                ส่งสรุปรายเดือนทาง LINE
-              </button>
             </section>
 
             {/* Leave request */}
@@ -528,6 +524,11 @@ export function App() {
                       setNotice('ส่งคำขอลาแล้ว')
                       setLeaveDay('')
                       setLeaveReason('')
+                      try {
+                        setMyLeaveRequests(await getOwnLeaveRequests(token))
+                      } catch {
+                        // ignore
+                      }
                     } catch (caught) {
                       setError(messageOf(caught))
                     } finally {
@@ -539,6 +540,37 @@ export function App() {
                   {leaveSending ? 'กำลังส่ง…' : 'ส่งคำขอลา'}
                 </button>
               </div>
+              {myLeaveRequests.length > 0 && (
+                <ul className="mt-3 space-y-1.5">
+                  {myLeaveRequests.map((r) => (
+                    <li key={r.id} className="flex items-center justify-between gap-2 rounded-xl bg-slate-50/80 px-3 py-2 text-[11.5px] text-slate-600">
+                      <span>
+                        {r.day} {r.reason ? `· ${r.reason}` : ''}
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          r.status === 'approved'
+                            ? 'bg-emerald-50 text-emerald-600'
+                            : r.status === 'rejected'
+                              ? 'bg-rose-50 text-rose-600'
+                              : 'bg-amber-50 text-amber-600'
+                        }`}
+                      >
+                        {r.status === 'approved'
+                          ? 'อนุมัติแล้ว'
+                          : r.status === 'rejected'
+                            ? 'ไม่อนุมัติ'
+                            : 'รออนุมัติ'}
+                      </span>
+                      {r.status === 'rejected' && r.decision_note && (
+                        <span className="block text-[10px] text-rose-500">
+                          เหตุผล: {r.decision_note}
+                        </span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
             </section>
 
             {/* History */}

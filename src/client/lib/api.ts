@@ -193,6 +193,22 @@ export async function requestLeave(
   await readJson<{ ok: boolean }>(response)
 }
 
+export async function getOwnLeaveRequests(
+  token: string | null,
+): Promise<
+  {
+    id: string
+    day: string
+    reason: string | null
+    status: string
+    created_at: number
+    decision_note: string | null
+  }[]
+> {
+  const response = await fetch('/api/attendance/leave-requests', request(token))
+  return readJson(response)
+}
+
 export async function getLeaveRequests(
   token: string | null,
 ): Promise<
@@ -251,10 +267,3 @@ export async function notifyDaily(token: string | null): Promise<void> {
   await readJson<{ ok: boolean }>(response)
 }
 
-export async function pushMonthlySummary(token: string | null): Promise<void> {
-  const response = await fetch(
-    '/api/attendance/push-summary',
-    request(token, { method: 'POST' }),
-  )
-  await readJson<{ ok: boolean }>(response)
-}
