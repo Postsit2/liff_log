@@ -18,7 +18,7 @@ import type {
   Session,
 } from '../shared/types'
 import { connectLiff, type LiffProfile } from './lib/liff'
-import { getAttendance, getSession, punch, pushMonthlySummary, requestLeave, uploadSelfie } from './lib/api'
+import { getAttendance, getSession, punch, pushMonthlySummary, requestLeave } from './lib/api'
 import {
   clockNow,
   clockTime,
@@ -158,7 +158,7 @@ export function App() {
   }, [notice])
 
   const handlePunch = useCallback(
-    async (kind: PunchKind) => {
+    async (kind: PunchKind, file?: File) => {
       if (!state?.user || busy.current) return
       busy.current = true
       setPending(kind)
@@ -181,16 +181,14 @@ export function App() {
             // Server decides whether GPS is required.
           }
         }
-        const next = await punch(token, kind, coords)
+        const next = await punch(token, kind, coords, file)
         setState(next)
         setNotice(
           kind === 'in'
             ? `ลงเวลาเข้างานแล้ว · ${clockTime(Date.now())}`
             : `ลงเวลาออกงานแล้ว · ขอบคุณสำหรับวันนี้`,
         )
-        if (kind === 'in') {
-          window.setTimeout(() => selfieInputRef.current?.click(), 400)
-        }
+
       } catch (caught) {
         setError(messageOf(caught))
       } finally {
@@ -206,15 +204,9 @@ export function App() {
       const file = event.target.files?.[0]
       event.target.value = ''
       if (!file) return
-      setSelfieStatus('กำลังอัปโหลดรูป...')
-      try {
-        await uploadSelfie(token, file)
-        setSelfieStatus('บันทึก selfie แล้ว')
-      } catch (caught) {
-        setSelfieStatus(messageOf(caught))
-      }
+      await handlePunch('in', file)
     },
-    [token],
+    [handlePunch],
   )
 
   const today = state?.today ?? null
@@ -391,7 +383,7 @@ export function App() {
                 ) : (
                   <button
                     type="button"
-                    onClick={() => void handlePunch('in')}
+                    onClick={() => selfieInputRef.current?.click()}
                     className="inline-flex h-14 w-full max-w-[330px] items-center justify-center gap-2.5 rounded-[20px] bg-gradient-to-r from-[#08D964] to-[#04A845] text-[14.5px] font-extrabold text-white shadow-[0_22px_44px_-20px_rgba(4,168,69,0.9)] transition active:scale-[0.985] disabled:opacity-60"
                     disabled={pending !== null}
                   >

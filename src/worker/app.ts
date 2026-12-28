@@ -337,11 +337,36 @@ export function createApp(authenticate: Authenticate = currentUser) {
   })
 
   app.post('/api/attendance', async (c) => {
-    const parsed = readKind(await c.req.json().catch(() => null))
-    if (!parsed) return c.json({ error: 'ข้อมูลลงเวลาไม่ถูกต้อง' }, 400)
-
     const user = c.get('user')
     const db = c.get('db')
+
+    const contentType = c.req.header('content-type') || ''
+    let body: unknown = null
+    let photoFile: File | null = null
+    if (contentType.includes('multipart')) {
+      const formData = await c.req.formData().catch(() => null)
+      if (!formData) return c.json({ error: 'ข้อมูลลงเวลาไม่ถูกต้อง' }, 400)
+      const latRaw = formData.get('lat')
+      const lonRaw = formData.get('lon')
+      body = {
+        kind: formData.get('kind'),
+        note: formData.get('note') ?? undefined,
+        lat:
+          latRaw === null || latRaw === ''
+            ? undefined
+            : Number(latRaw),
+        lon:
+          lonRaw === null || lonRaw === ''
+            ? undefined
+            : Number(lonRaw),
+      }
+      const f = formData.get('file')
+      if (f instanceof File) photoFile = f
+    } else {
+      body = await c.req.json().catch(() => null)
+    }
+    const parsed = readKind(body)
+    if (!parsed) return c.json({ error: 'ข้อมูลลงเวลาไม่ถูกต้อง' }, 400)
 
     // Optional office geofence check.
     const officeLat = await getSetting(db, 'office_lat')
@@ -378,23 +403,43 @@ export function createApp(authenticate: Authenticate = currentUser) {
     if (parsed.kind === 'out' && !isOpen)
       return c.json({ error: 'ยังไม่มีเวลาเข้างาน กรุณาลงเวลาเข้างานก่อน' }, 409)
 
+    // Require a selfie photo on check-in when storage is available.
+    const files = c.env.FILES
+    let photoKey: string | null = null
+    if (parsed.kind === 'in' && files) {
+      if (!photoFile) return c.json({ error: 'กรุณาถ่าย selfie เพื่อลงเวลา' }, 400)
+      if (!photoFile.type.startsWith('image/'))
+        return c.json({ error: 'ไฟล์ต้องเป็นรูปภาพ' }, 400)
+      if (photoFile.size > 2 * 1024 * 1024)
+        return c.json({ error: 'ไฟล์ใหญ่เกิน 2MB' }, 400)
+    }
+
     const now = Date.now()
+    const id = crypto.randomUUID()
+    if (parsed.kind === 'in' && files && photoFile) {
+      photoKey = `${user.id}/${id}.jpg`
+      await files.put(photoKey, photoFile.stream(), {
+        httpMetadata: { contentType: photoFile.type || 'image/jpeg' },
+      })
+    }
+
     await db
       .prepare(
-        'INSERT INTO attendance (id, owner_sub, kind, at, day, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO attendance (id, owner_sub, kind, at, day, note, photo_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       )
       .bind(
-        crypto.randomUUID(),
+        id,
         user.id,
         parsed.kind,
         now,
         dayKeyOf(now),
         parsed.note,
+        photoKey,
         now,
       )
       .run()
     await upsertEmployee(db, user.id, user.name, user.picture)
-    await insertAudit(db, user.id, `punch_${parsed.kind}`, null)
+    await insertAudit(db, user.id, `punch_${parsed.kind}`, photoKey)
 
     return c.json(await loadState(c), 201)
   })
