@@ -249,6 +249,20 @@ function MemberRow({
             >
               <span className="font-semibold">
                 {record.kind === 'in' ? 'เข้า' : 'ออก'} · {clockTime(record.at)}
+                {record.photoKey && (
+                  <a
+                    href={`/api/attendance/selfie-image?key=${encodeURIComponent(record.photoKey)}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="ml-2 inline-block"
+                  >
+                    <img
+                      src={`/api/attendance/selfie-image?key=${encodeURIComponent(record.photoKey)}`}
+                      alt="selfie"
+                      className="size-6 rounded-md object-cover ring-1 ring-slate-200"
+                    />
+                  </a>
+                )}
               </span>
               <button
                 type="button"

@@ -42,6 +42,20 @@ export async function getSession(token: string | null): Promise<Session> {
   return readJson<Session>(response)
 }
 
+export async function uploadSelfie(
+  token: string | null,
+  file: File,
+): Promise<{ ok: boolean; key: string }> {
+  const formData = new FormData()
+  formData.append('file', file)
+  const response = await fetch('/api/attendance/selfie', {
+    method: 'POST',
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    body: formData,
+  })
+  return readJson<{ ok: boolean; key: string }>(response)
+}
+
 export async function getAttendance(token: string | null): Promise<AttendanceState> {
   const response = await fetch('/api/attendance', request(token))
   return readJson<AttendanceState>(response)

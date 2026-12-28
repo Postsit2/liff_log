@@ -3,6 +3,7 @@ import type { AttendanceUser, IdentityMode } from '../shared/types'
 export type Env = {
   ASSETS: Fetcher
   DB?: D1Database
+  FILES?: R2Bucket
   /**
    * LINE Login channel id (or a comma separated list: developing, review,
    * published). Id tokens are accepted from any listed channel.

@@ -18,7 +18,7 @@ import type {
   Session,
 } from '../shared/types'
 import { connectLiff, type LiffProfile } from './lib/liff'
-import { getAttendance, getSession, punch, pushMonthlySummary, requestLeave } from './lib/api'
+import { getAttendance, getSession, punch, pushMonthlySummary, requestLeave, uploadSelfie } from './lib/api'
 import {
   clockNow,
   clockTime,
@@ -110,6 +110,8 @@ export function App() {
   const [now, setNow] = useState(() => Date.now())
   // A ref lock stops double taps from sending two punches at once.
   const busy = useRef(false)
+  const selfieInputRef = useRef<HTMLInputElement>(null)
+  const [selfieStatus, setSelfieStatus] = useState<string | null>(null)
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000)
@@ -186,6 +188,9 @@ export function App() {
             ? `ลงเวลาเข้างานแล้ว · ${clockTime(Date.now())}`
             : `ลงเวลาออกงานแล้ว · ขอบคุณสำหรับวันนี้`,
         )
+        if (kind === 'in') {
+          window.setTimeout(() => selfieInputRef.current?.click(), 400)
+        }
       } catch (caught) {
         setError(messageOf(caught))
       } finally {
@@ -194,6 +199,22 @@ export function App() {
       }
     },
     [state?.user, token],
+  )
+
+  const handleSelfieChange = useCallback(
+    async (event: React.ChangeEvent<HTMLInputElement>) => {
+      const file = event.target.files?.[0]
+      event.target.value = ''
+      if (!file) return
+      setSelfieStatus('กำลังอัปโหลดรูป...')
+      try {
+        await uploadSelfie(token, file)
+        setSelfieStatus('บันทึก selfie แล้ว')
+      } catch (caught) {
+        setSelfieStatus(messageOf(caught))
+      }
+    },
+    [token],
   )
 
   const today = state?.today ?? null
@@ -384,6 +405,20 @@ export function App() {
                 )}
               </div>
             </section>
+
+            <input
+              ref={selfieInputRef}
+              type="file"
+              accept="image/*"
+              capture="user"
+              className="hidden"
+              onChange={handleSelfieChange}
+            />
+            {selfieStatus && (
+              <p className="mt-2 text-center text-[11px] font-semibold text-slate-500">
+                {selfieStatus}
+              </p>
+            )}
 
             {(notice || error) && (
               <div

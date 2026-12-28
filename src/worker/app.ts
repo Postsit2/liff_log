@@ -261,7 +261,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
     const db = c.get('db')
     const result = await db
       .prepare(
-        'SELECT id, kind, at, day, note FROM attendance WHERE owner_sub = ? ORDER BY at DESC LIMIT ?',
+        'SELECT id, kind, at, day, note, photo_key FROM attendance WHERE owner_sub = ? ORDER BY at DESC LIMIT ?',
       )
       .bind(user.id, HISTORY_LIMIT)
       .all<AttendanceRow>()
@@ -401,6 +401,51 @@ export function createApp(authenticate: Authenticate = currentUser) {
 
   /* ------------------------- leave requests (employee) ---------------------- */
 
+  app.post('/api/attendance/selfie', async (c) => {
+    const user = c.get('user')
+    const db = c.get('db')
+    const files = c.env.FILES
+    if (!files) return c.json({ error: 'ยังไม่ได้ตั้งค่าพื้นที่จัดเก็บรูป' }, 503)
+    const formData = await c.req.formData().catch(() => null)
+    if (!formData) return c.json({ error: 'ข้อมูลไม่ถูกต้อง' }, 400)
+    const file = formData.get('file')
+    if (!(file instanceof File)) return c.json({ error: 'ไม่พบไฟล์รูป' }, 400)
+    if (!file.type.startsWith('image/'))
+      return c.json({ error: 'ไฟล์ต้องเป็นรูปภาพ' }, 400)
+    if (file.size > 2 * 1024 * 1024)
+      return c.json({ error: 'ไฟล์ใหญ่เกิน 2MB' }, 400)
+    const latest = await db
+      .prepare(
+        "SELECT id FROM attendance WHERE owner_sub = ? AND kind = 'in' ORDER BY at DESC LIMIT 1",
+      )
+      .bind(user.id)
+      .first<{ id: string }>()
+    if (!latest) return c.json({ error: 'ยังไม่มีเวลาเข้างาน' }, 409)
+    const key = `${user.id}/${Date.now()}.jpg`
+    await files.put(key, file.stream(), {
+      httpMetadata: { contentType: file.type || 'image/jpeg' },
+    })
+    await db
+      .prepare('UPDATE attendance SET photo_key = ? WHERE id = ?')
+      .bind(key, latest.id)
+      .run()
+    await insertAudit(db, user.id, 'selfie', key)
+    return c.json({ ok: true, key })
+  })
+
+  app.get('/api/attendance/selfie-image', async (c) => {
+    const files = c.env.FILES
+    if (!files) return c.json({ error: 'ยังไม่ได้ตั้งค่าพื้นที่จัดเก็บรูป' }, 503)
+    const key = c.req.query('key')
+    if (!key) return c.json({ error: 'ไม่พบ key' }, 400)
+    const obj = await files.get(key)
+    if (!obj) return c.json({ error: 'ไม่พบรูป' }, 404)
+    const headers = new Headers()
+    obj.writeHttpMetadata(headers)
+    if (!headers.get('content-type')) headers.set('content-type', 'image/jpeg')
+    return new Response(obj.body, { headers })
+  })
+
   app.post('/api/attendance/leave-request', async (c) => {
     const denied = await guard(c, authenticate, false)
     if (denied) return denied
@@ -447,7 +492,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
           .all<EmployeeRow>(),
         db
           .prepare(
-            'SELECT owner_sub, id, kind, at, day, note FROM attendance WHERE day >= ? AND day <= ? ORDER BY at',
+                         'SELECT owner_sub, id, kind, at, day, note, photo_key FROM attendance WHERE day >= ? AND day <= ? ORDER BY at',
           )
           .bind(`${month}-01`, lastDayOfMonth(month))
           .all<TeamRow>(),

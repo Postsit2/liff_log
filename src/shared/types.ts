@@ -19,6 +19,7 @@ export type AttendanceRecord = {
   /** Bangkok day key, e.g. "2026-12-28". */
   day: string
   note?: string
+  photoKey?: string
 }
 
 export type DaySummary = {

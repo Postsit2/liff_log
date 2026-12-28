@@ -31,6 +31,7 @@ const schema = [
     at INTEGER NOT NULL,
     day TEXT NOT NULL,
     note TEXT,
+    photo_key TEXT,
     created_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS attendance_owner_at ON attendance(owner_sub, at DESC)`,
@@ -97,6 +98,11 @@ export function ensureSchema(db: D1Database): Promise<void> {
         } catch {
           // Column already exists; ignore.
         }
+        try {
+          await db.prepare('ALTER TABLE attendance ADD COLUMN photo_key TEXT').run()
+        } catch {
+          // Column already exists; ignore.
+        }
       })
       .catch((error) => {
         ready.delete(db)
@@ -113,6 +119,7 @@ export type AttendanceRow = {
   at: number
   day: string
   note: string | null
+  photo_key: string | null
 }
 
 export type EmployeeRow = {
@@ -128,6 +135,7 @@ export const mapRecord = (row: AttendanceRow): AttendanceRecord => ({
   at: row.at,
   day: row.day,
   ...(row.note ? { note: row.note } : {}),
+  ...(row.photo_key ? { photoKey: row.photo_key } : {}),
 })
 
 export function summarizeDay(
