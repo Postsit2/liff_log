@@ -980,7 +980,7 @@ export function ManagerApp() {
             />
 
             <LeaveRequestsSection
-              requests={leaveRequests}
+              requests={leaveRequests.filter((r) => r.day.startsWith(month))}
               onApprove={async (id) => {
                 try {
                   await decideLeaveRequest(token, id, true)

@@ -617,9 +617,11 @@ export function App() {
                   {leaveSending ? 'กำลังส่ง…' : 'ส่งคำขอลา'}
                 </button>
               </div>
-              {myLeaveRequests.length > 0 && (
+              {myLeaveRequests.filter((r) => r.day.startsWith(todayKey().slice(0, 7))).length > 0 && (
                 <ul className="mt-3 space-y-1.5">
-                  {myLeaveRequests.map((r) => (
+                  {myLeaveRequests
+                    .filter((r) => r.day.startsWith(todayKey().slice(0, 7)))
+                    .map((r) => (
                     <li key={r.id} className="flex items-center justify-between gap-2 rounded-xl bg-slate-50/80 px-3 py-2 text-[11.5px] text-slate-600">
                       <span>
                         {r.day} {r.reason ? `· ${r.reason}` : ''}
