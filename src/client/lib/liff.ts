@@ -48,6 +48,7 @@ async function connect(): Promise<LiffSession | null> {
   const sdk = await loadSdk()
   await sdk.init({ liffId: LIFF_ID })
   if (!sdk.isLoggedIn()) {
+    console.warn('[LIFF] not logged in; calling login()')
     // Inside the LINE app this is silent; in a normal browser it opens the
     // LINE login page and returns to this URL afterwards.
     sdk.login()
@@ -57,7 +58,13 @@ async function connect(): Promise<LiffSession | null> {
     sdk.getProfile(),
     Promise.resolve(sdk.getIDToken()),
   ])
-  if (!idToken) return null
+  if (!idToken) {
+    console.error(
+      '[LIFF] getIDToken() returned null. Add the "openid" scope to the LIFF app in LINE Console.',
+    )
+    return null
+  }
+  console.log('[LIFF] signed in as', profile.userId, 'idToken present')
   return { profile, idToken }
 }
 

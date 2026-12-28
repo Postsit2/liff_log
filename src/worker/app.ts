@@ -7,7 +7,7 @@ import type {
   TeamMember,
   TeamReport,
 } from '../shared/types'
-import { canManage, currentUser, identityMode, type Env } from './auth'
+import { canManage, channelIds, currentUser, identityMode, managerIds, type Env } from './auth'
 import {
   dayKeyOf,
   emptyDay,
@@ -124,6 +124,25 @@ export function createApp(authenticate: Authenticate = currentUser) {
   const app = new Hono<AppContext>()
 
   app.get('/api/health', (c) => c.json({ ok: true }))
+  app.get('/api/debug', async (c) => {
+    let workStart: string | null = null
+    if (c.env.DB) {
+      try {
+        await ensureSchema(c.env.DB)
+        workStart = await getSetting(c.env.DB, 'work_start')
+      } catch {
+        workStart = null
+      }
+    }
+    return c.json({
+      mode: identityMode(c.req.raw, c.env),
+      database: Boolean(c.env.DB),
+      channels: channelIds(c.env),
+      channelCount: channelIds(c.env).length,
+      managerCount: managerIds(c.env).length,
+      workStart: workStart ?? c.env.WORK_START_TIME ?? '09:00',
+    })
+  })
   app.use('/api/*', async (c, next) => {
     c.header('Cache-Control', 'private, no-store')
     await next()
