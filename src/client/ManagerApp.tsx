@@ -1050,17 +1050,24 @@ export function ManagerApp() {
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
         <div className="w-full max-w-md rounded-2xl bg-white p-4 shadow-xl">
           <h3 className="text-[14px] font-extrabold text-slate-800">ตัวอย่างก่อนดาวน์โหลด PDF</h3>
-          <ul className="mt-3 max-h-64 space-y-1.5 overflow-y-auto">
+          <ul className="mt-3 max-h-64 space-y-2 overflow-y-auto">
             {report.members.map((m) => (
-              <li key={m.id} className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2 text-[11.5px] text-slate-600">
-                <span>{m.name}</span>
-                <button
-                  type="button"
-                  onClick={() => downloadReportPdf(report, [m])}
-                  className="rounded-lg bg-[#06C755] px-2 py-0.5 text-[10px] font-bold text-white"
-                >
-                  ดาวน์โหลด
-                </button>
+              <li key={m.id} className="rounded-xl bg-slate-50 px-3 py-2 text-[11.5px] text-slate-600">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-slate-800">{m.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => downloadReportPdf(report, [m])}
+                    className="rounded-lg bg-[#06C755] px-2 py-0.5 text-[10px] font-bold text-white"
+                  >
+                    ดาวน์โหลด
+                  </button>
+                </div>
+                <div className="mt-1 text-[10.5px] text-slate-500">
+                  เข้า {m.day.inAt ? new Date(m.day.inAt).toLocaleTimeString('th-TH') : '-'} · ออก{' '}
+                  {m.day.outAt ? new Date(m.day.outAt).toLocaleTimeString('th-TH') : '-'} · วันนี้{' '}
+                  {m.day.minutes} นาที · เดือนนี้ {m.month.minutes} นาที · {m.status}
+                </div>
               </li>
             ))}
           </ul>
