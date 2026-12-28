@@ -114,7 +114,6 @@ export function App() {
   // A ref lock stops double taps from sending two punches at once.
   const busy = useRef(false)
   const selfieInputRef = useRef<HTMLInputElement>(null)
-  const [selfieStatus, setSelfieStatus] = useState<string | null>(null)
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000)
@@ -480,11 +479,6 @@ export function App() {
               className="hidden"
               onChange={handleSelfieChange}
             />
-            {selfieStatus && (
-              <p className="mt-2 text-center text-[11px] font-semibold text-slate-500">
-                {selfieStatus}
-              </p>
-            )}
 
             {(notice || error) && (
               <div
