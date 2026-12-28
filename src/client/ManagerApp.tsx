@@ -1132,7 +1132,7 @@ export function ManagerApp() {
                       <div className="text-[10.5px] text-slate-500">{SHIFT_LABELS[m.shift ?? 'standard'] ?? m.shift}</div>
                     </div>
                     <div className="text-[10.5px] text-slate-500">
-                      รวม {counts.total} · ตรง {counts.onTime} · สาย {counts.late} · ลา {counts.leave} · ขาด {counts.absent}
+                      รวม {counts.total} · ตรง {counts.onTime} · สาย {counts.late} · ลา {counts.leave} · ขาด {counts.absent} · ปรับแก้ไข {m.adjustments} ครั้ง
                     </div>
                   </div>
                   <div className="mt-2 flex flex-wrap gap-1">

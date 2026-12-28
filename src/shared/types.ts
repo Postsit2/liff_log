@@ -101,6 +101,8 @@ export type TeamMember = {
   }
   /** Per-day status for the whole month. */
   monthDays: { day: string; status: AttendanceStatus; minutes: number; inAt: number | null; outAt: number | null }[]
+  /** Number of manual record deletions for this member in the month. */
+  adjustments: number
   status: AttendanceStatus
 }
 

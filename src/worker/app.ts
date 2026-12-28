@@ -509,7 +509,9 @@ export function createApp(authenticate: Authenticate = currentUser) {
     month: string,
   ): Promise<TeamReport> => {
     const db = c.get('db')
-    const [employees, monthRows, leaveRows, holidayRows, savedStart, officeLat, officeLon, officeRadius] =
+    const monthStartMs = Date.parse(`${month}-01T00:00:00+07:00`)
+    const monthEndMs = Date.parse(`${lastDayOfMonth(month)}T23:59:59+07:00`)
+    const [employees, monthRows, leaveRows, holidayRows, auditRows, savedStart, officeLat, officeLon, officeRadius] =
       await Promise.all([
         db
           .prepare('SELECT owner_sub, name, picture, shift FROM employees ORDER BY name')
@@ -528,6 +530,10 @@ export function createApp(authenticate: Authenticate = currentUser) {
           .prepare('SELECT day FROM holidays WHERE day >= ? AND day <= ?')
           .bind(`${month}-01`, lastDayOfMonth(month))
           .all<{ day: string }>(),
+        db
+          .prepare('SELECT detail FROM audit_log WHERE action = ? AND created_at >= ? AND created_at <= ?')
+          .bind('record_deleted', monthStartMs, monthEndMs)
+          .all<{ detail: string | null }>(),
         getSetting(db, WORK_START_KEY),
         getSetting(db, 'office_lat'),
         getSetting(db, 'office_lon'),
@@ -548,6 +554,11 @@ export function createApp(authenticate: Authenticate = currentUser) {
         .map(([user]) => user),
     )
     const manualHolidays = new Set(holidayRows.results.map((row) => row.day))
+    const adjustmentsByUser = new Map<string, number>()
+    for (const row of auditRows.results) {
+      const id = (row.detail || '').split(' ')[0]
+      if (id) adjustmentsByUser.set(id, (adjustmentsByUser.get(id) ?? 0) + 1)
+    }
     const todayKey = dayKeyOf(Date.now())
     const weekday = weekdayOf(date)
     const compareToToday = date.localeCompare(todayKey)
@@ -665,6 +676,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
           days: summarizedMonthDays.filter((entry) => entry.records.length > 0).length,
         },
         monthDays: monthDayStatuses,
+        adjustments: adjustmentsByUser.get(employee.owner_sub) ?? 0,
         status: statusOf({ day }, {
           onLeave: onLeave.has(employee.owner_sub),
           weekday,
