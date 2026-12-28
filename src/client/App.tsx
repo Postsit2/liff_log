@@ -115,6 +115,7 @@ export function App() {
   const busy = useRef(false)
   const selfieInputRef = useRef<HTMLInputElement>(null)
   const [cameraBlocked, setCameraBlocked] = useState(false)
+  const autoAttempted = useRef(false)
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000)
@@ -267,6 +268,63 @@ export function App() {
     } catch {
       setCameraBlocked(true)
     }
+  }, [])
+
+  const captureSelfie = useCallback(async (): Promise<File | null> => {
+    if (!navigator.mediaDevices?.getUserMedia) return null
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user' },
+      })
+      const video = document.createElement('video')
+      video.srcObject = stream
+      video.muted = true
+      await video.play()
+      await new Promise<void>((resolve) => {
+        if (video.readyState >= 2) resolve()
+        else video.onloadedmetadata = () => resolve()
+      })
+      const canvas = document.createElement('canvas')
+      canvas.width = video.videoWidth || 640
+      canvas.height = video.videoHeight || 480
+      const ctx = canvas.getContext('2d')
+      if (!ctx) {
+        stream.getTracks().forEach((t) => t.stop())
+        return null
+      }
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
+      stream.getTracks().forEach((t) => t.stop())
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob(resolve, 'image/jpeg', 0.6),
+      )
+      if (!blob) return null
+      return new File([blob], 'selfie.jpg', { type: 'image/jpeg' })
+    } catch {
+      return null
+    }
+  useEffect(() => {
+    if (autoAttempted.current) return
+    if (!state?.user) return
+    const params = new URLSearchParams(window.location.search)
+    if (params.get('auto') !== '1') return
+    autoAttempted.current = true
+
+    const run = async () => {
+      const today = state.today
+      if (!today?.inAt) {
+        const file = await captureSelfie()
+        const compressed = file ? await compressImage(file) : undefined
+        const noCamera = !file
+        await handlePunch('in', compressed, noCamera)
+      } else if (!today.outAt) {
+        await handlePunch('out')
+      } else {
+        setNotice('ลงเวลาครบแล้วสำหรับวันนี้')
+      }
+    }
+    void run()
+  }, [state, handlePunch, captureSelfie, compressImage])
+
   }, [])
 
   const handleSelfieChange = useCallback(
