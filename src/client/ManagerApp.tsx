@@ -41,6 +41,7 @@ import {
   monthTitle,
   todayKey,
 } from './lib/format'
+import { downloadReportPdf } from './lib/pdf'
 
 const COLUMNS =
   'grid-cols-[1.7fr_0.85fr_1fr] sm:grid-cols-[1.45fr_0.6fr_0.6fr_0.95fr_0.8fr_0.9fr]'
@@ -1008,22 +1009,7 @@ export function ManagerApp() {
                 type="button"
                 onClick={() => {
                   if (!report) return
-                  const win = window.open('', '_blank')
-                  if (!win) return
-                  const esc = (v: unknown) =>
-                    String(v ?? '')
-                      .replace(/&/g, '&amp;')
-                      .replace(/</g, '&lt;')
-                      .replace(/>/g, '&gt;')
-                  const html = `<!doctype html><html><head><meta charset="utf-8"/><title>รายงาน ${esc(report.date)}</title><style>body{font-family:sans-serif;padding:16px}h1{font-size:18px}h2{font-size:14px;margin-top:16px;border-bottom:1px solid #ccc;padding-bottom:4px}table{width:100%;border-collapse:collapse;margin-top:6px}td,th{border:1px solid #ddd;padding:4px;font-size:12px}th{background:#f3f4f6}</style></head><body><h1>รายงานทีม · ${esc(report.date)} (${esc(report.month)})</h1>${report.members
-                    .map(
-                      (m) => `<h2>${esc(m.name)} (${esc(m.id)}) · ${esc(m.shift ?? '')}</h2><table><tr><th>เข้า</th><th>ออก</th><th>นาทีวันนี้</th><th>OT วันนี้</th><th>นาทีเดือนนี้</th><th>OT เดือนนี้</th><th>สถานะ</th></tr><tr><td>${esc(m.day.inAt ? new Date(m.day.inAt).toLocaleString('th-TH') : '-')}</td><td>${esc(m.day.outAt ? new Date(m.day.outAt).toLocaleString('th-TH') : '-')}</td><td>${m.day.minutes}</td><td>${m.day.otMinutes}</td><td>${m.month.minutes}</td><td>${m.month.otMinutes}</td><td>${esc(m.status)}</td></tr></table>`,
-                    )
-                    .join('')}</body></html>`
-                  win.document.write(html)
-                  win.document.close()
-                  win.focus()
-                  win.print()
+                  downloadReportPdf(report)
                 }}
                 className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-600 transition hover:bg-slate-50"
               >

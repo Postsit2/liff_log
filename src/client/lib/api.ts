@@ -66,6 +66,7 @@ export async function punch(
   kind: PunchKind,
   coords?: { lat: number; lon: number },
   file?: File,
+  noCamera?: boolean,
 ): Promise<AttendanceState> {
   if (file) {
     const formData = new FormData()
@@ -82,11 +83,12 @@ export async function punch(
     })
     return readJson<AttendanceState>(response)
   }
-  const body: { kind: PunchKind; lat?: number; lon?: number } = { kind }
+  const body: { kind: PunchKind; lat?: number; lon?: number; noCamera?: boolean } = { kind }
   if (coords) {
     body.lat = coords.lat
     body.lon = coords.lon
   }
+  if (noCamera) body.noCamera = true
   const response = await fetch(
     '/api/attendance',
     request(token, { method: 'POST', body: JSON.stringify(body) }),

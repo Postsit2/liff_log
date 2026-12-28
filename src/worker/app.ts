@@ -84,12 +84,18 @@ function readKind(body: unknown): {
   note: string | null
   lat: number | null
   lon: number | null
+  noCamera: boolean
 } | null {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null
   const record = body as Record<string, unknown>
   if (
     Object.keys(record).some(
-      (key) => key !== 'kind' && key !== 'note' && key !== 'lat' && key !== 'lon',
+      (key) =>
+        key !== 'kind' &&
+        key !== 'note' &&
+        key !== 'lat' &&
+        key !== 'lon' &&
+        key !== 'noCamera',
     )
   ) {
     return null
@@ -114,7 +120,8 @@ function readKind(body: unknown): {
     if (typeof record.lon !== 'number' || !Number.isFinite(record.lon)) return null
     lon = record.lon
   }
-  return { kind: record.kind, note, lat, lon }
+  const noCamera = record.noCamera === true
+  return { kind: record.kind, note, lat, lon, noCamera }
 }
 
 async function isManagerOrOwner(
@@ -307,6 +314,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
           lonRaw === null || lonRaw === ''
             ? undefined
             : Number(lonRaw),
+        noCamera: formData.get('noCamera') === 'true',
       }
       const f = formData.get('file')
       if (f instanceof File) photoFile = f
@@ -354,7 +362,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
     // Require a selfie photo on check-in when storage is available.
     const files = c.env.FILES
     let photoKey: string | null = null
-    if (parsed.kind === 'in' && files) {
+    if (parsed.kind === 'in' && files && !parsed.noCamera) {
       if (!photoFile) return c.json({ error: 'กรุณาถ่าย selfie เพื่อลงเวลา' }, 400)
       if (!photoFile.type.startsWith('image/'))
         return c.json({ error: 'ไฟล์ต้องเป็นรูปภาพ' }, 400)
@@ -364,7 +372,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
 
     const now = Date.now()
     const id = crypto.randomUUID()
-    if (parsed.kind === 'in' && files && photoFile) {
+    if (parsed.kind === 'in' && files && photoFile && !parsed.noCamera) {
       photoKey = `${user.id}/${id}.jpg`
       await files.put(photoKey, photoFile.stream(), {
         httpMetadata: { contentType: photoFile.type || 'image/jpeg' },

@@ -168,7 +168,7 @@ export function App() {
   }, [notice])
 
   const handlePunch = useCallback(
-    async (kind: PunchKind, file?: File) => {
+    async (kind: PunchKind, file?: File, noCamera?: boolean) => {
       if (!state?.user || busy.current) return
       busy.current = true
       setPending(kind)
@@ -191,7 +191,7 @@ export function App() {
             // Server decides whether GPS is required.
           }
         }
-        const next = await punch(token, kind, coords, file)
+        const next = await punch(token, kind, coords, file, noCamera)
         setState(next)
         setNotice(
           kind === 'in'
@@ -391,6 +391,7 @@ export function App() {
                     ลงเวลาออกงาน
                   </button>
                 ) : (
+                  <>
                   <button
                     type="button"
                     onClick={() => selfieInputRef.current?.click()}
@@ -402,9 +403,19 @@ export function App() {
                     ) : (
                       <LogIn className="size-5" />
                     )}
-                    ลงเวลาเข้างาน
+                                        ลงเวลาเข้างาน
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => void handlePunch('in', undefined, true)}
+                    disabled={pending !== null}
+                    className="mt-1 text-[11px] font-semibold text-slate-400 underline transition hover:text-slate-600 disabled:opacity-60"
+                  >
+                    ลงเวลาโดยไม่ใช้กล้อง (กรณีกล้องใช้ไม่ได้)
+                  </button>
+                  </>
                 )}
+
               </div>
             </section>
 
