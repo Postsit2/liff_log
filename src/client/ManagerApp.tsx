@@ -525,6 +525,7 @@ export function ManagerApp() {
   const [holidayNote, setHolidayNote] = useState('')
   const [now, setNow] = useState(() => Date.now())
   const [showPdfPreview, setShowPdfPreview] = useState(false)
+  const [showMonthlySummary, setShowMonthlySummary] = useState(false)
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 30_000)
@@ -1016,6 +1017,16 @@ export function ManagerApp() {
               >
                 ดาวน์โหลด PDF
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!report) return
+                  setShowMonthlySummary(true)
+                }}
+                className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-600 transition hover:bg-slate-50"
+              >
+                สรุปรายเดือน
+              </button>
             </div>
 
             <p className="mt-3 text-center text-[10.5px] font-medium leading-relaxed text-slate-400">
@@ -1086,6 +1097,82 @@ export function ManagerApp() {
             >
               ปิด
             </button>
+          </div>
+        </div>
+      </div>
+    )}
+    {showMonthlySummary && report && (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+        <div className="w-full max-w-3xl rounded-2xl bg-white p-4 shadow-xl">
+          <div className="flex items-center justify-between">
+            <h3 className="text-[14px] font-extrabold text-slate-800">สรุปรายเดือน {report.month}</h3>
+            <button
+              type="button"
+              onClick={() => setShowMonthlySummary(false)}
+              className="rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-bold text-slate-600"
+            >
+              ปิด
+            </button>
+          </div>
+          <div className="mt-3 max-h-[70vh] space-y-4 overflow-y-auto">
+            {report.members.map((m) => {
+              const counts = { total: 0, onTime: 0, late: 0, leave: 0, absent: 0, off: 0 }
+              for (const d of m.monthDays) {
+                if (d.status === 'on-time') { counts.total++; counts.onTime++ }
+                else if (d.status === 'late') { counts.total++; counts.late++ }
+                else if (d.status === 'leave') { counts.leave++ }
+                else if (d.status === 'absent') { counts.absent++ }
+                else if (d.status === 'off') { counts.off++ }
+              }
+              return (
+                <div key={m.id} className="rounded-xl border border-slate-100 bg-slate-50 p-3">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div className="text-[12px] font-extrabold text-slate-800">{m.name}</div>
+                      <div className="text-[10.5px] text-slate-500">{SHIFT_LABELS[m.shift ?? 'standard'] ?? m.shift}</div>
+                    </div>
+                    <div className="text-[10.5px] text-slate-500">
+                      รวม {counts.total} · ตรง {counts.onTime} · สาย {counts.late} · ลา {counts.leave} · ขาด {counts.absent}
+                    </div>
+                  </div>
+                  <div className="mt-2 flex flex-wrap gap-1">
+                    {m.monthDays.map((d) => {
+                      const color =
+                        d.status === 'on-time'
+                          ? 'bg-emerald-100 text-emerald-700'
+                          : d.status === 'late'
+                            ? 'bg-amber-100 text-amber-700'
+                            : d.status === 'leave'
+                              ? 'bg-sky-100 text-sky-700'
+                              : d.status === 'absent'
+                                ? 'bg-rose-100 text-rose-700'
+                                : 'bg-slate-200 text-slate-500'
+                      const label =
+                        d.status === 'on-time'
+                          ? 'ตรง'
+                          : d.status === 'late'
+                            ? 'สาย'
+                            : d.status === 'leave'
+                              ? 'ลา'
+                              : d.status === 'absent'
+                                ? 'ขาด'
+                                : d.status === 'off'
+                                  ? 'หยุด'
+                                  : '-'
+                      return (
+                        <span
+                          key={d.day}
+                          title={`${d.day}: ${label}${d.minutes ? ` (${d.minutes} นาที)` : ''}`}
+                          className={`inline-flex h-6 w-6 items-center justify-center rounded-md text-[9px] font-bold ${color}`}
+                        >
+                          {Number(d.day.slice(8))}
+                        </span>
+                      )
+                    })}
+                  </div>
+                </div>
+              )
+            })}
           </div>
         </div>
       </div>

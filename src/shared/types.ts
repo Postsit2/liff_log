@@ -99,6 +99,8 @@ export type TeamMember = {
     /** Days in the month with at least one punch. */
     days: number
   }
+  /** Per-day status for the whole month. */
+  monthDays: { day: string; status: AttendanceStatus; minutes: number; inAt: number | null; outAt: number | null }[]
   status: AttendanceStatus
 }
 

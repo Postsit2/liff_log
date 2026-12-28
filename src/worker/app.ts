@@ -521,9 +521,9 @@ export function createApp(authenticate: Authenticate = currentUser) {
           .bind(`${month}-01`, lastDayOfMonth(month))
           .all<TeamRow>(),
         db
-          .prepare('SELECT owner_sub FROM leaves WHERE day = ?')
-          .bind(date)
-          .all<{ owner_sub: string }>(),
+          .prepare('SELECT owner_sub, day FROM leaves WHERE day >= ? AND day <= ?')
+          .bind(`${month}-01`, lastDayOfMonth(month))
+          .all<{ owner_sub: string; day: string }>(),
         db
           .prepare('SELECT day FROM holidays WHERE day >= ? AND day <= ?')
           .bind(`${month}-01`, lastDayOfMonth(month))
@@ -537,7 +537,16 @@ export function createApp(authenticate: Authenticate = currentUser) {
     const candidate = savedStart ?? c.env.WORK_START_TIME ?? WORK_START_DEFAULT
     const workStart = TIME_PATTERN.test(candidate) ? candidate : WORK_START_DEFAULT
     const startMinutes = parseTime(workStart)
-    const onLeave = new Set(leaveRows.results.map((row) => row.owner_sub))
+    const leaveByUser = new Map<string, Set<string>>()
+    for (const row of leaveRows.results) {
+      if (!leaveByUser.has(row.owner_sub)) leaveByUser.set(row.owner_sub, new Set())
+      leaveByUser.get(row.owner_sub)!.add(row.day)
+    }
+    const onLeave = new Set(
+      [...leaveByUser.entries()]
+        .filter(([, days]) => days.has(date))
+        .map(([user]) => user),
+    )
     const manualHolidays = new Set(holidayRows.results.map((row) => row.day))
     const todayKey = dayKeyOf(Date.now())
     const weekday = weekdayOf(date)
@@ -604,18 +613,46 @@ export function createApp(authenticate: Authenticate = currentUser) {
       }
       return Math.round(totalMs / 60_000)
     }
+    const monthDayKeys: string[] = []
+    const lastDayNum = Number(lastDayOfMonth(month).slice(8, 10))
+    for (let d = 1; d <= lastDayNum; d++)
+      monthDayKeys.push(`${month}-${String(d).padStart(2, '0')}`)
+
     const members: TeamMember[] = employees.results.map((employee) => {
       const ownRows = rows.filter((row) => row.owner_sub === employee.owner_sub)
       const dayRows = ownRows.filter((row) => row.day === date)
-      const monthDays = summarizeDays(ownRows)
+      const summarizedMonthDays = summarizeDays(ownRows)
       const rawDay = dayRows.length > 0 ? summarizeDay(date, dayRows) : emptyDay(date)
       const cfg = shiftConfig(employee.shift)
       const dayMinutes = capMinutes(rawDay, cfg)
       const dayOt = otMinutes(rawDay, cfg)
       const day = { ...rawDay, minutes: dayMinutes, otMinutes: dayOt, openSince: cfg.forcedOut && rawDay.openSince && Date.now() >= Date.parse(`${date}T00:00:00+07:00`) + parseTime(cfg.forcedOut) * 60_000 ? null : rawDay.openSince }
-      const monthMinutes = monthDays.reduce((sum, entry) => sum + capMinutes(entry, cfg), 0)
-      const monthOt = monthDays.reduce((sum, entry) => sum + otMinutes(entry, cfg), 0)
+      const monthMinutes = summarizedMonthDays.reduce((sum, entry) => sum + capMinutes(entry, cfg), 0)
+      const monthOt = summarizedMonthDays.reduce((sum, entry) => sum + otMinutes(entry, cfg), 0)
       const shiftStartMinutes = cfg.hasSchedule ? parseTime(cfg.start) : startMinutes
+      const userLeaveDays = leaveByUser.get(employee.owner_sub) ?? new Set<string>()
+      const monthDayStatuses = monthDayKeys.map((dk) => {
+        const dkRows = ownRows.filter((r) => r.day === dk)
+        const raw = dkRows.length > 0 ? summarizeDay(dk, dkRows) : emptyDay(dk)
+        const mins = capMinutes(raw, cfg)
+        const wd = weekdayOf(dk)
+        const cmp = dk.localeCompare(todayKey)
+        const isHol = isWanPhra(dk) || manualHolidays.has(dk)
+        const st = statusOf(
+          { day: { records: raw.records, inAt: raw.inAt } },
+          {
+            onLeave: userLeaveDays.has(dk),
+            weekday: wd,
+            compareToToday: cmp,
+            startMinutes: shiftStartMinutes,
+            lateMinutes: cfg.late,
+            isHoliday: isHol,
+            offOnHoly: cfg.offOnHoly,
+            hasSchedule: cfg.hasSchedule,
+          },
+        )
+        return { day: dk, status: st, minutes: mins, inAt: raw.inAt, outAt: raw.outAt }
+      })
       return {
         id: employee.owner_sub,
         name: employee.name,
@@ -625,8 +662,9 @@ export function createApp(authenticate: Authenticate = currentUser) {
         month: {
           minutes: monthMinutes,
           otMinutes: monthOt,
-          days: monthDays.filter((entry) => entry.records.length > 0).length,
+          days: summarizedMonthDays.filter((entry) => entry.records.length > 0).length,
         },
+        monthDays: monthDayStatuses,
         status: statusOf({ day }, {
           onLeave: onLeave.has(employee.owner_sub),
           weekday,
