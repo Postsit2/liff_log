@@ -131,6 +131,7 @@ export function App() {
   const selfieInputRef = useRef<HTMLInputElement>(null)
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const [cameraBlocked, setCameraBlocked] = useState(false)
+  const [autoPrompt, setAutoPrompt] = useState<PunchKind | null>(null)
   const autoAttempted = useRef(false)
 
   useEffect(() => {
@@ -151,6 +152,9 @@ export function App() {
           a.muted = false
         })
     }
+    // Try to unlock autoplay on load; browsers may block this, so also
+    // keep the pointerdown listener as a fallback.
+    unlock()
     window.addEventListener('pointerdown', unlock, { once: true })
     return () => window.removeEventListener('pointerdown', unlock)
   }, [])
@@ -241,9 +245,12 @@ export function App() {
         if (audio) {
           audio.currentTime = 0
           audio.volume = 1
-          audio.play().catch(() => navigator.vibrate?.(200))
-        } else {
+          audio.play().catch(() => {})
+        }
+        try {
           navigator.vibrate?.(200)
+        } catch {
+          // ignore
         }
 
       } catch (caught) {
@@ -355,17 +362,14 @@ export function App() {
     if (params.get('auto') !== '1') return
     autoAttempted.current = true
 
-    const run = async () => {
-      const today = state.today
-      if (!today?.inAt) {
-        await handlePunch('in', undefined, true)
-      } else if (!today.outAt) {
-        await handlePunch('out')
-      } else {
-        setNotice('ลงเวลาครบแล้วสำหรับวันนี้')
-      }
+    const today = state.today
+    if (!today?.inAt) {
+      setAutoPrompt('in')
+    } else if (!today.outAt) {
+      setAutoPrompt('out')
+    } else {
+      setNotice('ลงเวลาครบแล้วสำหรับวันนี้')
     }
-    void run()
   }, [state, handlePunch, captureSelfie, compressImage])
 
   }, [])
@@ -786,6 +790,37 @@ export function App() {
           </div>
         )}
       </div>
+    {autoPrompt && (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+        <div className="w-full max-w-sm rounded-2xl bg-white p-5 text-center shadow-xl">
+          <p className="text-[14px] font-extrabold text-slate-800">แตะเพื่อลงเวลาและเปิดเสียง</p>
+          <p className="mt-1 text-[12px] text-slate-500">การแตะครั้งนี้จะเปิดเสียงยืนยันบนมือถือ</p>
+          <button
+            type="button"
+            onClick={async () => {
+              const audio = audioRef.current
+              if (audio) {
+                audio.muted = true
+                try {
+                  await audio.play()
+                  audio.pause()
+                  audio.currentTime = 0
+                  audio.muted = false
+                } catch {
+                  audio.muted = false
+                }
+              }
+              const kind = autoPrompt
+              setAutoPrompt(null)
+              await handlePunch(kind, undefined, kind === 'in')
+            }}
+            className="mt-4 inline-flex h-11 w-full items-center justify-center rounded-2xl bg-[#06C755] text-[13px] font-extrabold text-white transition hover:bg-[#05b34c]"
+          >
+            แตะเพื่อลงเวลา
+          </button>
+        </div>
+      </div>
+    )}
     </div>
   )
 }
