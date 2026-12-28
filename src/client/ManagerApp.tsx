@@ -191,7 +191,7 @@ function MemberRow({
                 isEmpty ? 'text-slate-500' : 'text-slate-800'
               }`}
             >
-              {member.name}
+              {member.nickname ? `${member.name} (${member.nickname})` : member.name}
             </p>
           {working && (
             <span className="shrink-0 rounded-full bg-amber-50 px-1.5 py-0.5 text-[9.5px] font-bold text-amber-600">
