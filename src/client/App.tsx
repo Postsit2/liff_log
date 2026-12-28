@@ -228,6 +228,12 @@ export function App() {
                 {error}
               </p>
             )}
+            {mode === 'line' && (
+              <p className="mx-auto mt-3 max-w-[420px] text-[11px] leading-[1.7] text-slate-400">
+                ถ้าล็อกอินแล้วขึ้น 401 ให้ตรวจสอบว่า LIFF app เปิด scope "openid, profile"
+                ใน LINE Console → LIFF → app → Scope
+              </p>
+            )}
             <button
               type="button"
               onClick={() => window.location.reload()}
