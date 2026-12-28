@@ -1,14 +1,15 @@
 import { jsPDF } from 'jspdf'
 import type { TeamReport } from '../../shared/types'
 
-export function downloadReportPdf(report: TeamReport): void {
+export function downloadReportPdf(report: TeamReport, members?: TeamReport['members']): void {
+  const list = members && members.length > 0 ? members : report.members
   const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' })
   const pageWidth = pdf.internal.pageSize.getWidth()
   const pageHeight = pdf.internal.pageSize.getHeight()
   const canvasWidth = 794
   const canvasHeight = 1123
 
-  report.members.forEach((member, index) => {
+  list.forEach((member, index) => {
     if (index > 0) pdf.addPage()
     const canvas = document.createElement('canvas')
     canvas.width = canvasWidth

@@ -524,6 +524,7 @@ export function ManagerApp() {
   const [holidayInput, setHolidayInput] = useState('')
   const [holidayNote, setHolidayNote] = useState('')
   const [now, setNow] = useState(() => Date.now())
+  const [showPdfPreview, setShowPdfPreview] = useState(false)
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 30_000)
@@ -1009,7 +1010,7 @@ export function ManagerApp() {
                 type="button"
                 onClick={() => {
                   if (!report) return
-                  downloadReportPdf(report)
+                  setShowPdfPreview(true)
                 }}
                 className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-600 transition hover:bg-slate-50"
               >
@@ -1045,6 +1046,43 @@ export function ManagerApp() {
           </>
         )}
       </div>
+    {showPdfPreview && report && (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+        <div className="w-full max-w-md rounded-2xl bg-white p-4 shadow-xl">
+          <h3 className="text-[14px] font-extrabold text-slate-800">ตัวอย่างก่อนดาวน์โหลด PDF</h3>
+          <ul className="mt-3 max-h-64 space-y-1.5 overflow-y-auto">
+            {report.members.map((m) => (
+              <li key={m.id} className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2 text-[11.5px] text-slate-600">
+                <span>{m.name}</span>
+                <button
+                  type="button"
+                  onClick={() => downloadReportPdf(report, [m])}
+                  className="rounded-lg bg-[#06C755] px-2 py-0.5 text-[10px] font-bold text-white"
+                >
+                  ดาวน์โหลด
+                </button>
+              </li>
+            ))}
+          </ul>
+          <div className="mt-4 flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => downloadReportPdf(report)}
+              className="rounded-xl bg-[#06C755] px-3 py-1.5 text-[11px] font-bold text-white"
+            >
+              ดาวน์โหลดทั้งหมด
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowPdfPreview(false)}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-600"
+            >
+              ปิด
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
     </div>
   )
 }
