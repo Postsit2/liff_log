@@ -3,16 +3,18 @@
   "name": "checkin-line",
   "previewUrl": "https://checkin-line-rpd8a9-preview.freebuff.site",
   "productionUrl": "https://checkin-line-rpd8a9.freebuff.site",
+  "liff": {
+    "id": "2013465452-8Pr1w2Me",
+    "liffUrl": "https://liff.line.me/2013465452-8Pr1w2Me",
+    "endpointUrl": "https://checkin-line-rpd8a9-preview.freebuff.site"
+  },
   "storage": { "kind": "d1", "binding": "DB", "preview": true, "production": false },
   "lineChannelIds": {
     "developing": "2013463553",
     "review": "2013463554",
     "published": "2013463555",
-    "secret": "LINE_LOGIN_CHANNEL_ID = 2013463553,2013463554,2013463555"
+    "liffChannel": "2013465452",
+    "secret": "LINE_LOGIN_CHANNEL_ID = 2013463553,2013463554,2013463555,2013465452"
   },
-  "pending": [
-    "VITE_LIFF_ID (รูปแบบ 2013463555-xxxxxxxx) สำหรับ build",
-    "MANAGER_LINE_IDS (LINE user id ของหัวหน้า)",
-    "publish production"
-  ]
+  "pending": ["MANAGER_LINE_IDS (LINE user id ของหัวหน้า)", "publish production"]
 }

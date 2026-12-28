@@ -223,6 +223,10 @@ export function ManagerApp() {
             <p className="mx-auto mt-1.5 max-w-[380px] text-[12px] leading-[1.8] text-slate-500">
               ให้ผู้ดูแลระบบเพิ่ม LINE user id ของคุณในค่า MANAGER_LINE_IDS ก่อน
             </p>
+            <p className="mx-auto mt-3 w-fit max-w-full rounded-xl bg-slate-50 px-3 py-2 text-[11px] font-semibold text-slate-500">
+              <span className="text-slate-400">LINE user id: </span>
+              <span className="break-all text-slate-700 select-all">{session.user.id}</span>
+            </p>
           </section>
         ) : (
           <>
