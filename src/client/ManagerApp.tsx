@@ -1127,9 +1127,19 @@ export function ManagerApp() {
               return (
                 <div key={m.id} className="rounded-xl border border-slate-100 bg-slate-50 p-3">
                   <div className="flex items-center justify-between">
-                    <div>
-                      <div className="text-[12px] font-extrabold text-slate-800">{m.name}</div>
-                      <div className="text-[10.5px] text-slate-500">{SHIFT_LABELS[m.shift ?? 'standard'] ?? m.shift}</div>
+                    <div className="flex items-center gap-2">
+                      {m.picture ? (
+                        <img src={m.picture} alt={m.name} className="size-8 shrink-0 rounded-xl object-cover ring-1 ring-slate-100" />
+                      ) : (
+                        <span className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-[11px] font-extrabold text-slate-500">
+                          {m.name.slice(0, 1).toUpperCase()}
+                        </span>
+                      )}
+                      <div>
+                        <div className="text-[12px] font-extrabold text-slate-800">{m.name}</div>
+                        <div className="text-[9.5px] font-medium text-slate-400 select-all">{m.id}</div>
+                        <div className="text-[10.5px] text-slate-500">{SHIFT_LABELS[m.shift ?? 'standard'] ?? m.shift}</div>
+                      </div>
                     </div>
                     <div className="text-[10.5px] text-slate-500">
                       รวม {counts.total} · ตรง {counts.onTime} · สาย {counts.late} · ลา {counts.leave} · ขาด {counts.absent} · ปรับแก้ไข {m.adjustments} ครั้ง

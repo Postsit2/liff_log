@@ -312,10 +312,7 @@ export function App() {
     const run = async () => {
       const today = state.today
       if (!today?.inAt) {
-        const file = await captureSelfie()
-        const compressed = file ? await compressImage(file) : undefined
-        const noCamera = !file
-        await handlePunch('in', compressed, noCamera)
+        await handlePunch('in', undefined, true)
       } else if (!today.outAt) {
         await handlePunch('out')
       } else {
@@ -521,7 +518,7 @@ export function App() {
                   <>
                   <button
                     type="button"
-                    onClick={() => void tryCamera()}
+                    onClick={() => void handlePunch('in', undefined, true)}
                     className="inline-flex h-14 w-full max-w-[330px] items-center justify-center gap-2.5 rounded-[20px] bg-gradient-to-r from-[#08D964] to-[#04A845] text-[14.5px] font-extrabold text-white shadow-[0_22px_44px_-20px_rgba(4,168,69,0.9)] transition active:scale-[0.985] disabled:opacity-60"
                     disabled={pending !== null}
                   >
@@ -532,16 +529,6 @@ export function App() {
                     )}
                                         ลงเวลาเข้างาน
                   </button>
-                  {cameraBlocked && (
-                    <button
-                      type="button"
-                      onClick={() => void handlePunch('in', undefined, true)}
-                      disabled={pending !== null}
-                      className="mt-2 text-[11px] font-semibold text-rose-500 underline transition hover:text-rose-700 disabled:opacity-60"
-                    >
-                      กล้องใช้ไม่ได้ — ลงเวลาโดยไม่มีรูป
-                    </button>
-                  )}
                   </>
                 )}
 

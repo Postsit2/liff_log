@@ -280,6 +280,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
       .prepare('SELECT shift FROM employees WHERE owner_sub = ?')
       .bind(user.id)
       .first<{ shift: string | null }>()
+    await upsertEmployee(db, user.id, user.name, user.picture)
     return {
       user,
       mode: identityMode(c.req.raw, c.env),
