@@ -41,6 +41,17 @@ const schema = [
     picture TEXT,
     updated_at INTEGER NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS leaves (
+    owner_sub TEXT NOT NULL,
+    day TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (owner_sub, day)
+  )`,
+  `CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
 ]
 
 const ready = new WeakMap<D1Database, Promise<void>>()
@@ -138,6 +149,31 @@ export function summarizeDays(rows: AttendanceRow[]): DaySummary[] {
     .map(([day, list]) => summarizeDay(day, list))
 }
 
+export async function getSetting(
+  db: D1Database,
+  key: string,
+): Promise<string | null> {
+  const row = await db
+    .prepare('SELECT value FROM settings WHERE key = ?')
+    .bind(key)
+    .first<{ value: string }>()
+  return row?.value ?? null
+}
+
+export async function setSetting(
+  db: D1Database,
+  key: string,
+  value: string,
+): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+    )
+    .bind(key, value, Date.now())
+    .run()
+}
+
 /** Remember the LINE display name so the team page can show it. */
 export async function upsertEmployee(
   db: D1Database,
@@ -231,6 +267,15 @@ export async function seedPreviewTeam(
       )
     })
   }
+
+  // One sample leave today so the team page shows every status.
+  statements.push(
+    db
+      .prepare(
+        'INSERT OR REPLACE INTO leaves (owner_sub, day, created_at) VALUES (?, ?, ?)',
+      )
+      .bind('demo-aree', today, now),
+  )
 
   await db.batch(statements)
 }

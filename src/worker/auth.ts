@@ -10,6 +10,8 @@ export type Env = {
   LINE_LOGIN_CHANNEL_ID?: string
   /** Comma separated LINE user ids that may open the team page. */
   MANAGER_LINE_IDS?: string
+  /** Default work start time in HH:MM (Bangkok). Defaults to 09:00. */
+  WORK_START_TIME?: string
 }
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]'])

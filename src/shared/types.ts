@@ -54,6 +54,23 @@ export type Session = {
 /*                              Manager report                                */
 /* -------------------------------------------------------------------------- */
 
+/**
+ * Status of a member on the selected day.
+ * - on-time: punched in at or before the work start time
+ * - late: punched in after the work start time
+ * - absent: a past working day without a punch and without leave
+ * - leave: marked as leave
+ * - off: weekend
+ * - pending: today or a future day without a punch yet
+ */
+export type AttendanceStatus =
+  | 'on-time'
+  | 'late'
+  | 'absent'
+  | 'leave'
+  | 'off'
+  | 'pending'
+
 export type TeamMember = {
   id: string
   name: string
@@ -65,16 +82,24 @@ export type TeamMember = {
     /** Days in the month with at least one punch. */
     days: number
   }
+  status: AttendanceStatus
 }
 
 export type TeamReport = {
   date: string
   month: string
   mode: IdentityMode
+  /** Standard work start time in HH:MM (Bangkok), e.g. "09:00". */
+  workStart: string
   members: TeamMember[]
   totals: {
     staff: number
+    /** Members who punched at least once on the selected day. */
     present: number
+    onTime: number
+    late: number
+    absent: number
+    leave: number
     dayMinutes: number
     monthMinutes: number
   }

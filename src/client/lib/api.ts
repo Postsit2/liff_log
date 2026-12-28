@@ -67,3 +67,25 @@ export async function getTeamReport(
   const response = await fetch(`/api/team?${query}`, request(token))
   return readJson<TeamReport>(response)
 }
+
+export async function setMemberLeave(
+  token: string | null,
+  input: { memberId: string; day: string; leave: boolean },
+): Promise<void> {
+  const response = await fetch(
+    '/api/team/leave',
+    request(token, { method: 'POST', body: JSON.stringify(input) }),
+  )
+  await readJson<{ ok: boolean }>(response)
+}
+
+export async function saveWorkStart(
+  token: string | null,
+  workStart: string,
+): Promise<void> {
+  const response = await fetch(
+    '/api/team/settings',
+    request(token, { method: 'PUT', body: JSON.stringify({ workStart }) }),
+  )
+  await readJson<{ ok: boolean }>(response)
+}

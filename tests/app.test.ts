@@ -205,6 +205,115 @@ test('team report shows daily times and monthly totals for managers only', async
   expect(session.canManage).toBe(true)
 })
 
+test('reports late, absent and leave statuses and saves the work start time', async () => {
+  const bossEnv = { ...env, MANAGER_LINE_IDS: 'boss, alice' }
+  const asBoss = (path: string, method = 'GET', body?: unknown) =>
+    app.request(
+      `https://app.example.test${path}`,
+      {
+        method,
+        headers: { 'test-user': 'boss', 'Content-Type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      },
+      bossEnv,
+    )
+  const keyOf = (at: number) =>
+    new Date(at + 7 * 60 * 60 * 1000).toISOString().slice(0, 10)
+  const weekdayOf = (key: string) =>
+    new Date(`${key}T12:00:00+07:00`).getUTCDay()
+  const today = keyOf(Date.now())
+  const month = today.slice(0, 7)
+  let pastWeekday = ''
+  let pastSaturday = ''
+  for (let back = 1; back < 15 && (!pastWeekday || !pastSaturday); back += 1) {
+    const key = keyOf(Date.now() - back * 86_400_000)
+    const weekday = weekdayOf(key)
+    if (!pastWeekday && weekday !== 0 && weekday !== 6) pastWeekday = key
+    if (!pastSaturday && weekday === 6) pastSaturday = key
+  }
+
+  expect((await asBoss('/api/team/settings', 'PUT', { workStart: '00:00' })).status).toBe(200)
+  const report = (await (
+    await asBoss(`/api/team?date=${today}&month=${month}`)
+  ).json()) as {
+    workStart: string
+    members: { id: string; status: string }[]
+    totals: { late: number; absent: number; leave: number }
+  }
+  expect(report.workStart).toBe('00:00')
+  expect(report.members.find((member) => member.id === 'alice')!.status).toBe('late')
+  expect(report.totals.late).toBeGreaterThanOrEqual(1)
+
+  const pastReport = (await (
+    await asBoss(`/api/team?date=${pastWeekday}&month=${month}`)
+  ).json()) as typeof report
+  expect(pastReport.members.find((member) => member.id === 'alice')!.status).toBe('absent')
+  expect(pastReport.totals.absent).toBeGreaterThanOrEqual(1)
+
+  expect(
+    (
+      await asBoss('/api/team/leave', 'POST', {
+        memberId: 'alice',
+        day: pastWeekday,
+        leave: true,
+      })
+    ).status,
+  ).toBe(200)
+  const leaveReport = (await (
+    await asBoss(`/api/team?date=${pastWeekday}&month=${month}`)
+  ).json()) as typeof report
+  expect(leaveReport.members.find((member) => member.id === 'alice')!.status).toBe('leave')
+  expect(leaveReport.totals.leave).toBe(1)
+  expect(leaveReport.totals.absent).toBe(0)
+
+  expect(
+    (
+      await asBoss('/api/team/leave', 'POST', {
+        memberId: 'alice',
+        day: pastWeekday,
+        leave: false,
+      })
+    ).status,
+  ).toBe(200)
+  const reverted = (await (
+    await asBoss(`/api/team?date=${pastWeekday}&month=${month}`)
+  ).json()) as typeof report
+  expect(reverted.members.find((member) => member.id === 'alice')!.status).toBe('absent')
+
+  const weekendReport = (await (
+    await asBoss(`/api/team?date=${pastSaturday}&month=${month}`)
+  ).json()) as typeof report
+  expect(weekendReport.members.find((member) => member.id === 'alice')!.status).toBe('off')
+
+  for (const workStart of ['25:00', '9:00', '', 9]) {
+    expect(
+      (await asBoss('/api/team/settings', 'PUT', { workStart })).status,
+    ).toBe(400)
+  }
+  expect(
+    (
+      await asBoss('/api/team/leave', 'POST', {
+        memberId: 'nobody',
+        day: pastWeekday,
+        leave: true,
+      })
+    ).status,
+  ).toBe(404)
+  expect(
+    (
+      await app.request(
+        'https://app.example.test/api/team/settings',
+        {
+          method: 'PUT',
+          headers: { 'test-user': 'alice', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ workStart: '08:00' }),
+        },
+        env,
+      )
+    ).status,
+  ).toBe(403)
+})
+
 test('missing database reports setup and preview identity never activates on hosted origins', async () => {
   const noDb = await app.request(
     'https://app.example.test/api/attendance',
