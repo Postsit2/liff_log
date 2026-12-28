@@ -532,7 +532,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
           .bind(`${month}-01`, lastDayOfMonth(month))
           .all<{ day: string }>(),
         db
-          .prepare('SELECT detail FROM audit_log WHERE action = ? AND created_at >= ? AND created_at <= ?')
+          .prepare('SELECT detail FROM audit_log WHERE action = ? AND at >= ? AND at <= ?')
           .bind('record_deleted', monthStartMs, monthEndMs)
           .all<{ detail: string | null }>(),
         getSetting(db, WORK_START_KEY),
