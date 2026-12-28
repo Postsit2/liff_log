@@ -6,10 +6,10 @@
   "liff": {
     "id": "2013465452-8Pr1w2Me",
     "liffUrl": "https://liff.line.me/2013465452-8Pr1w2Me",
-    "endpointUrl": "https://checkin-line-rpd8a9-preview.freebuff.site"
+    "endpointUrl": "https://checkin-line-rpd8a9.freebuff.site"
   },
   "storage": { "kind": "d1", "binding": "DB", "preview": true, "production": true },
   "secrets": ["LINE_LOGIN_CHANNEL_ID", "MANAGER_LINE_IDS"],
   "managerLineIds": "Uc44608914d67ace8f07dd7e678efcfcd",
-  "pending": ["set LIFF endpoint URL to production URL in LINE Console when publishing"]
+  "pending": []
 }
