@@ -269,6 +269,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
   const loadState = async (c: Context<AppContext>) => {
     const user = c.get('user')
     const db = c.get('db')
+    await upsertEmployee(db, user.id, user.name, user.picture)
     const result = await db
       .prepare(
         'SELECT id, kind, at, day, note, photo_key FROM attendance WHERE owner_sub = ? ORDER BY at DESC LIMIT ?',

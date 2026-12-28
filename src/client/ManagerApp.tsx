@@ -126,9 +126,26 @@ const SHIFT_LABELS: Record<string, string> = {
   owner: 'เจ้าของ/ผู้ดูแล',
 }
 
+function shiftTimeRange(shift: string | null, workStart: string): string | null {
+  const key = shift ?? 'standard'
+  if (key === 'owner') return null
+  const fixed: Record<string, { start: string; forcedOut: string | null }> = {
+    back: { start: '05:30', forcedOut: '12:00' },
+    cashier_am: { start: '05:30', forcedOut: '16:00' },
+    cashier_pm: { start: '10:00', forcedOut: '20:00' },
+    cleaner: { start: '10:00', forcedOut: '16:00' },
+    manager: { start: '05:00', forcedOut: '20:00' },
+  }
+  if (key === 'standard') return `${workStart} -`
+  const cfg = fixed[key]
+  if (!cfg) return null
+  return cfg.forcedOut ? `${cfg.start} - ${cfg.forcedOut}` : `${cfg.start} -`
+}
+
 function MemberRow({
   member,
   now,
+  workStart,
   busy,
   busyShift,
   busyNickname,
@@ -140,6 +157,7 @@ function MemberRow({
 }: {
   member: TeamMember
   now: number
+  workStart: string
   busy: boolean
   busyShift: boolean
   busyNickname: boolean
@@ -234,6 +252,11 @@ function MemberRow({
             ))}
           </select>
           {busyShift && <Loader2 className="size-3 animate-spin text-slate-400" />}
+          {shiftTimeRange(member.shift, workStart) && (
+            <span className="text-[9px] font-semibold text-slate-400 tabular-nums">
+              ({shiftTimeRange(member.shift, workStart)})
+            </span>
+          )}
           {member.day.records.length > 0 && (
             <button
               type="button"
@@ -975,6 +998,7 @@ export function ManagerApp() {
                       key={member.id}
                       member={member}
                       now={now}
+                      workStart={report?.workStart ?? workStart}
                       busy={busyId === member.id}
                       busyShift={busyShiftId === member.id}
                       busyNickname={busyNicknameId === member.id}
@@ -1205,6 +1229,11 @@ export function ManagerApp() {
                         <div className="text-[12px] font-extrabold text-slate-800">{m.name}</div>
                         <div className="text-[9.5px] font-medium text-slate-400 select-all">{m.id}</div>
                         <div className="text-[10.5px] text-slate-500">{SHIFT_LABELS[m.shift ?? 'standard'] ?? m.shift}</div>
+                        {shiftTimeRange(m.shift, report?.workStart ?? workStart) && (
+                          <div className="text-[9px] text-slate-400 tabular-nums">
+                            ({shiftTimeRange(m.shift, report?.workStart ?? workStart)})
+                          </div>
+                        )}
                       </div>
                     </div>
                     <div className="text-[10.5px] text-slate-500">

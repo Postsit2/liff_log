@@ -33,8 +33,23 @@ export function downloadReportPdf(report: TeamReport, members?: TeamReport['memb
     ctx.fillText(`${member.name} (${member.id})`, 40, y)
     y += 24
     ctx.font = '13px sans-serif'
+    const shiftRange = (() => {
+      const key = member.shift ?? 'standard'
+      if (key === 'owner') return null
+      const fixed: Record<string, { start: string; forcedOut: string | null }> = {
+        back: { start: '05:30', forcedOut: '12:00' },
+        cashier_am: { start: '05:30', forcedOut: '16:00' },
+        cashier_pm: { start: '10:00', forcedOut: '20:00' },
+        cleaner: { start: '10:00', forcedOut: '16:00' },
+        manager: { start: '05:00', forcedOut: '20:00' },
+      }
+      if (key === 'standard') return `${report.workStart} -`
+      const cfg = fixed[key]
+      if (!cfg) return null
+      return cfg.forcedOut ? `${cfg.start} - ${cfg.forcedOut}` : `${cfg.start} -`
+    })()
     const lines = [
-      `กะ: ${member.shift ?? '-'}`,
+      `กะ: ${member.shift ?? '-'}${shiftRange ? ` (${shiftRange})` : ''}`,
       `เข้างาน: ${member.day.inAt ? new Date(member.day.inAt).toLocaleString('th-TH') : '-'}`,
       `ออกงาน: ${member.day.outAt ? new Date(member.day.outAt).toLocaleString('th-TH') : '-'}`,
       `นาทีวันนี้: ${member.day.minutes} · OT วันนี้: ${member.day.otMinutes}`,

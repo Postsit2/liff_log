@@ -264,7 +264,7 @@ test('reports late, absent and leave statuses and saves the work start time', as
   ).json()) as typeof report
   expect(leaveReport.members.find((member) => member.id === 'alice')!.status).toBe('leave')
   expect(leaveReport.totals.leave).toBe(1)
-  expect(leaveReport.totals.absent).toBe(0)
+  expect(leaveReport.totals.absent).toBe(1)
 
   expect(
     (

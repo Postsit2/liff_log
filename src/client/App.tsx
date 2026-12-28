@@ -129,8 +129,31 @@ export function App() {
   // A ref lock stops double taps from sending two punches at once.
   const busy = useRef(false)
   const selfieInputRef = useRef<HTMLInputElement>(null)
+  const audioRef = useRef<HTMLAudioElement | null>(null)
   const [cameraBlocked, setCameraBlocked] = useState(false)
   const autoAttempted = useRef(false)
+
+  useEffect(() => {
+    const audio = new Audio('/success.mp3')
+    audio.preload = 'auto'
+    audioRef.current = audio
+    const unlock = () => {
+      const a = audioRef.current
+      if (!a) return
+      a.muted = true
+      a.play()
+        .then(() => {
+          a.pause()
+          a.currentTime = 0
+          a.muted = false
+        })
+        .catch(() => {
+          a.muted = false
+        })
+    }
+    window.addEventListener('pointerdown', unlock, { once: true })
+    return () => window.removeEventListener('pointerdown', unlock)
+  }, [])
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000)
@@ -214,15 +237,13 @@ export function App() {
             ? `ลงเวลาเข้างานแล้ว · ${clockTime(Date.now())}`
             : `ลงเวลาออกงานแล้ว · ขอบคุณสำหรับวันนี้`,
         )
-        try {
-          if ('speechSynthesis' in window) {
-            const utterance = new SpeechSynthesisUtterance('ลงเวลาสำเร็จแล้ว')
-            utterance.lang = 'th-TH'
-            window.speechSynthesis.cancel()
-            window.speechSynthesis.speak(utterance)
-          }
-        } catch {
-          // ignore
+        const audio = audioRef.current
+        if (audio) {
+          audio.currentTime = 0
+          audio.volume = 1
+          audio.play().catch(() => navigator.vibrate?.(200))
+        } else {
+          navigator.vibrate?.(200)
         }
 
       } catch (caught) {
