@@ -15,7 +15,7 @@
     min-width: 320px;
     min-height: 100vh;
     overflow-x: hidden;
-    background: #fcfaff;
+    background: #f5faf7;
     color: #1e293b;
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
@@ -29,51 +29,21 @@
   }
 
   ::selection {
-    background: #ddd6fe;
-    color: #4c1d95;
+    background: #c9f7dd;
+    color: #065f33;
   }
 
   button:focus-visible,
   a:focus-visible,
   [role="button"]:focus-visible {
-    outline: 2px solid #7c3aed;
+    outline: 2px solid #06c755;
     outline-offset: 2px;
   }
 }
 
-/* Soft, unobtrusive scrollbars that match the lavender palette. */
-.sidebar-scroll {
-  scrollbar-width: thin;
-  scrollbar-color: rgba(196, 181, 253, 0.55) transparent;
-}
-.sidebar-scroll::-webkit-scrollbar {
-  width: 5px;
-}
-.sidebar-scroll::-webkit-scrollbar-thumb {
-  border-radius: 999px;
-  background: rgba(196, 181, 253, 0.55);
-}
-
-.no-scrollbar {
-  scrollbar-width: none;
-  -ms-overflow-style: none;
-}
-.no-scrollbar::-webkit-scrollbar {
-  display: none;
-}
-
 /* ------------------------------- animations ------------------------------- */
 
-@keyframes pinora-fade-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-@keyframes pinora-card-in {
+@keyframes checkin-card-in {
   from {
     opacity: 0;
     transform: translateY(14px);
@@ -84,21 +54,10 @@
   }
 }
 
-@keyframes pinora-drawer-in {
-  from {
-    transform: translateX(32px);
-    opacity: 0.4;
-  }
-  to {
-    transform: translateX(0);
-    opacity: 1;
-  }
-}
-
-@keyframes pinora-toast-in {
+@keyframes checkin-toast-in {
   from {
     opacity: 0;
-    transform: translateY(12px) scale(0.97);
+    transform: translateY(-6px) scale(0.98);
   }
   to {
     opacity: 1;
@@ -106,34 +65,12 @@
   }
 }
 
-@keyframes pinora-float {
-  0%,
-  100% {
-    transform: translateY(0);
-  }
-  50% {
-    transform: translateY(-7px);
-  }
-}
-
-.animate-fade-in {
-  animation: pinora-fade-in 0.22s ease-out both;
-}
-
 .animate-card-in {
-  animation: pinora-card-in 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-.animate-drawer-in {
-  animation: pinora-drawer-in 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: checkin-card-in 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .animate-toast-in {
-  animation: pinora-toast-in 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-.animate-float {
-  animation: pinora-float 5s ease-in-out infinite;
+  animation: checkin-toast-in 0.25s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 @media (prefers-reduced-motion: reduce) {

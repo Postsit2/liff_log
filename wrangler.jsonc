@@ -3,6 +3,8 @@
   "name": "web-app",
   "main": "src/worker/index.ts",
   "compatibility_date": "2026-11-11",
+  // The build removes source maps, so Wrangler must not upload them.
+  "upload_source_maps": false,
   "assets": {
     "binding": "ASSETS",
     "run_worker_first": true,

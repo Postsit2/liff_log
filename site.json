@@ -1,0 +1,18 @@
+{
+  "siteId": "10e6757c-9375-4b47-8859-144e7c5d45ee",
+  "name": "checkin-line",
+  "previewUrl": "https://checkin-line-rpd8a9-preview.freebuff.site",
+  "productionUrl": "https://checkin-line-rpd8a9.freebuff.site",
+  "storage": { "kind": "d1", "binding": "DB", "preview": true, "production": false },
+  "lineChannelIds": {
+    "developing": "2013463553",
+    "review": "2013463554",
+    "published": "2013463555",
+    "secret": "LINE_LOGIN_CHANNEL_ID = 2013463553,2013463554,2013463555"
+  },
+  "pending": [
+    "VITE_LIFF_ID (รูปแบบ 2013463555-xxxxxxxx) สำหรับ build",
+    "MANAGER_LINE_IDS (LINE user id ของหัวหน้า)",
+    "publish production"
+  ]
+}

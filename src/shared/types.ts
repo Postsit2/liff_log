@@ -1,66 +1,81 @@
-export type Note = {
+/* -------------------------------------------------------------------------- */
+/*                        Time check-in data model                            */
+/* -------------------------------------------------------------------------- */
+
+export type AttendanceUser = {
+  /** LINE user id (or the local preview id during development). */
   id: string
-  content: string
-  createdAt: number
-  updatedAt: number
+  name: string
+  picture?: string
 }
+
+export type PunchKind = 'in' | 'out'
+
+export type AttendanceRecord = {
+  id: string
+  kind: PunchKind
+  /** Unix time in milliseconds. */
+  at: number
+  /** Bangkok day key, e.g. "2026-12-28". */
+  day: string
+  note?: string
+}
+
+export type DaySummary = {
+  day: string
+  inAt: number | null
+  outAt: number | null
+  /** Completed minutes for the day (open sessions excluded). */
+  minutes: number
+  /** Start of a session that is still open, or null. */
+  openSince: number | null
+  records: AttendanceRecord[]
+}
+
+export type AttendanceState = {
+  user: AttendanceUser
+  mode: IdentityMode
+  today: DaySummary
+  /** Newest day first. Includes today when it has records. */
+  days: DaySummary[]
+}
+
+export type IdentityMode = 'line' | 'preview' | 'setup'
+
 export type Session = {
-  user: { sub: string; name?: string; email?: string } | null
-  mode: 'local' | 'freebuff' | 'setup'
+  user: AttendanceUser | null
+  mode: IdentityMode
   database: boolean
+  /** True when the current user may open the team page. */
+  canManage: boolean
 }
 
 /* -------------------------------------------------------------------------- */
-/*                              Pinora data model                             */
+/*                              Manager report                                */
 /* -------------------------------------------------------------------------- */
 
-export type ItemType = 'image' | 'video' | 'file' | 'link' | 'task' | 'note'
-
-export type AccentKey =
-  | 'violet'
-  | 'indigo'
-  | 'rose'
-  | 'amber'
-  | 'sky'
-  | 'emerald'
-
-export type BoardItem = {
+export type TeamMember = {
   id: string
-  type: ItemType
-  title: string
-  description?: string
-  url?: string
-  /** Image URL or a resized data URL saved from an upload / paste. */
-  image?: string
-  fileName?: string
-  fileSize?: number
-  completed?: boolean
-  createdAt: number
-}
-
-export type Board = {
-  id: string
-  title: string
-  description: string
-  category: string
-  accent: AccentKey
-  cover?: string
-  items: BoardItem[]
-  archived: boolean
-  deletedAt: number | null
-  createdAt: number
-  updatedAt: number
-}
-
-export type PinoraState = {
-  version: 1
-  owner: {
-    name: string
-    email: string
-    initials: string
+  name: string
+  picture?: string
+  /** Summary of the selected day (empty when the member did not punch). */
+  day: DaySummary
+  month: {
+    minutes: number
+    /** Days in the month with at least one punch. */
+    days: number
   }
-  boards: Board[]
 }
 
-export type ViewKey = 'home' | 'boards' | 'archive' | 'trash'
-export type QuickFilter = 'all' | ItemType
+export type TeamReport = {
+  date: string
+  month: string
+  mode: IdentityMode
+  members: TeamMember[]
+  totals: {
+    staff: number
+    present: number
+    dayMinutes: number
+    monthMinutes: number
+  }
+}

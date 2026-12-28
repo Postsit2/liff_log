@@ -1,48 +1,113 @@
-# Pinora
+# Check-in — ลงเวลาเข้า–ออกงานผ่าน LINE
 
-**Save it. Keep it. Find it.** A personal visual bookmark and second brain for links, images, videos, files, notes and tasks — so the things you save never get lost in a chat with yourself again.
+เว็บแอปสำหรับพนักงานลงเวลาเข้างานและออกงานผ่าน LINE (LIFF) เก็บข้อมูลใน Cloudflare D1
+และแสดงประวัติย้อนหลังพร้อมชั่วโมงทำงานรายวัน/รายสัปดาห์
 
-## Start and check
+## ใช้งาน
 
 ```sh
 bun install
-bun run dev       # Vite + local Worker preview
-bun run typecheck # client, shared and worker TypeScript
-bun run build     # production client + Worker bundle
-bun test          # existing Worker API tests
+bun run dev       # เปิด http://127.0.0.1:5173
+bun run typecheck
+bun run build
+bun test
 ```
 
-## What is included
+ในเครื่องเปิดได้เลยด้วย **โหมดทดลอง** (`local-preview`) ไม่ต้องมี LINE เลย
 
-- Lavender glassmorphism UI (`#7C3AED` / `#EDE9FE`) with Inter + Noto Sans Thai.
-- Sidebar with **+ New Board**, Home / My Boards / Archive / Trash, and Quick Filters with live item counts.
-- Global search in the top bar. Press **Ctrl + K** to focus it; results update as you type.
-- Welcome hero with the active board count, LocalStorage usage and completed-task progress.
-- Masonry board cards with photo collages, category, item count, progress bar and a checklist you can tick directly on the card.
-- **Add New Card** quick-save panel. Drop files or links, paste an image, or type/paste a link or note. Images are resized in the browser before they are saved.
-- Board detail drawer for adding/removing items, ticking tasks, editing, archiving, restoring and deleting boards.
-- Six realistic starter boards with 58 items, including 22 tasks. Everything is editable, searchable and persistent.
-- Responsive layout with an off-canvas sidebar, scrollable filter chips and full-width cards on mobile.
+## เปิดใช้ LINE จริง (LIFF)
 
-## Data and moving to a hosted backend
+1. สร้าง LINE Login channel (ประเภท LIFF) ที่ <https://developers.line.biz/console/>
+2. ตั้ง Endpoint URL เป็นโดเมนของแอป และเปิด scope `profile`, `openid`
+3. ตั้งค่า:
 
-State lives in `localStorage` under the key `pinora:v1`. The data model is in `src/shared/types.ts` (`PinoraState` → `boards` → `items`). The starter boards are created by `src/client/data/mock.ts` on first load.
+| ที่ไหน | ชื่อค่า | ค่า |
+| --- | --- | --- |
+| Worker | `LINE_LOGIN_CHANNEL_ID` | Channel ID ของ LINE Login (ใช้ตรวจ id token ที่ `https://api.line.me/oauth2/v2.1/verify`) ใส่หลายค่าคั่นด้วย `,` ได้ เช่น `2013463553,2013463555` |
+| Worker | `MANAGER_LINE_IDS` | LINE user id ของหัวหน้าที่ดูเวลาทั้งทีมได้ คั่นด้วย `,` |
+| ฝั่งเว็บ (ตอน build) | `VITE_LIFF_ID` | LIFF ID เช่น `2001234567-AbCdEfGh` |
 
-All reads and writes go through the small `PinoraRepository` boundary in `src/client/lib/storage.ts`. To connect Supabase or Firebase, replace `localPinoraRepository` with an async repository that loads and saves the same `PinoraState` shape (one document per owner, or separate `boards` and `items` tables). UI components do not need to change.
+ตัวอย่างในเครื่อง: สร้างไฟล์ `.dev.vars` (Worker) และ `.env` (Vite)
 
-Uploaded images are compressed to a maximum side of 1100 px as JPEG before storage. LocalStorage is about 5 MB; the UI shows usage and reports a clear error if the quota is exceeded.
+```
+LINE_LOGIN_CHANNEL_ID=2001234567
+VITE_LIFF_ID=2001234567-AbCdEfGh
+```
 
-## Project map
+บน Cloudflare ให้ตั้ง `LINE_LOGIN_CHANNEL_ID` เป็น secret/variable ของ Worker
+และส่ง `VITE_LIFF_ID` ตอน build (`VITE_LIFF_ID=... bun run build`)
 
-| Path | Purpose |
+ผู้ใช้จะต้องเปิดหน้านี้จากแอป LINE (rich menu / ลิงก์ LIFF) ระบบจะขอ id token
+แล้วส่งเป็น `Authorization: Bearer <idToken>` ทุกครั้งที่เรียก API
+
+LIFF ID (`VITE_LIFF_ID`) ไม่ใช่ Channel ID: หน้าตาเป็น `<Channel ID>-<ตัวอักษร>` เช่น `2013463555-AbCdEfGh`
+หาได้ที่ LINE Developers Console → channel → แท็บ LIFF → LIFF ID
+ถ้าใช้ channel หลายตัว (Developing / Review / Published) ให้ใส่ Channel ID ทุกตัวใน `LINE_LOGIN_CHANNEL_ID`
+
+## API
+
+| Method | Path | คำอธิบาย |
+| --- | --- | --- |
+| GET | `/api/session` | ผู้ใช้ปัจจุบัน + โหมด (`line` / `preview` / `setup`) |
+| GET | `/api/attendance` | วันนี้ + ประวัติ 200 รายการล่าสุด (จัดกลุ่มเป็นรายวัน) |
+| POST | `/api/attendance` | `{ "kind": "in" \| "out", "note"?: string }` |
+| GET | `/api/team?date=YYYY-MM-DD&month=YYYY-MM` | รายงานทีม: เข้า/ออก/ชั่วโมงของวันที่เลือก และยอดรวมเดือน (หัวหน้าเท่านั้น) |
+
+กฎ: ลงเข้างานซ้ำไม่ได้ถ้ายังไม่ออกงาน, ลงออกงานไม่ได้ถ้ายังไม่เข้างาน (ตอบ `409`)
+ทุกเวลาคิดตามเขตเวลา `Asia/Bangkok` และข้อมูลแยกตาม LINE user id
+
+## Deploy ขึ้นออนไลน์
+
+ต้องมี 4 อย่าง: โค้ดที่ build แล้ว, ฐานข้อมูล D1 (binding `DB`), ค่า `LINE_LOGIN_CHANNEL_ID` และ `MANAGER_LINE_IDS`
+ตารางในฐานข้อมูลสร้างเองตอนเรียก API ครั้งแรก (`ensureSchema`) ไม่ต้องรัน migration
+
+ห้าม deploy แบบไม่มี `LINE_LOGIN_CHANNEL_ID` เพราะบนโดเมนจริงระบบจะไม่ยอมรับใครเลย (ไม่มีโหมดทดลองบนออนไลน์)
+
+### วิธีที่ 1: Publish ผ่าน Sites (แนะนำ)
+
+1. ใส่ LIFF ID ตอน build: `VITE_LIFF_ID=2001234567-AbCdEfGh bun run build`
+2. เพิ่มฐานข้อมูล D1 ชื่อ `DB` ให้โปรเจกต์ (Sites → Storage)
+3. เพิ่มค่า `LINE_LOGIN_CHANNEL_ID` และ `MANAGER_LINE_IDS` ใน Sites → Secrets
+4. กด Publish แล้วรอจนสถานะเป็น published
+5. ตั้ง Endpoint URL ของ LIFF เป็น URL ของเว็บ แล้วเปิดลิงก์จากในแอป LINE
+6. ถ้าแก้ secret หรือ storage ต้อง deploy ใหม่หนึ่งครั้ง
+
+### วิธีที่ 2: Cloudflare Workers ด้วย Wrangler
+
+```sh
+bun x wrangler login
+bun x wrangler d1 create attendance-db        # คัดลอก database_id
+# ใส่ database_id ที่ได้ลงใน wrangler.jsonc (ช่อง d1_databases)
+bun x wrangler secret put LINE_LOGIN_CHANNEL_ID
+bun x wrangler secret put MANAGER_LINE_IDS
+VITE_LIFF_ID=2001234567-AbCdEfGh bun run build
+bun x wrangler deploy --config dist/web_app/wrangler.json
+```
+
+หลังแก้ `wrangler.jsonc` ต้อง `bun run build` ใหม่ทุกครั้ง เพราะไฟล์ config ที่ deploy มาจาก `dist/web_app/wrangler.json`
+เปลี่ยน `name` ใน `wrangler.jsonc` เป็นชื่อ Worker ที่ต้องการก่อน deploy
+
+`wrangler.jsonc` เก็บแค่ค่า binding ส่วนความลับใส่ด้วย `wrangler secret`
+หลัง deploy ให้เปิด `https://<ชื่อ-worker>.workers.dev/api/health` ต้องได้ `{"ok":true}`
+
+## หน้าสำหรับหัวหน้า (`/manager`)
+
+- ดูเวลาเข้า/ออกงานของพนักงานทุกคนในวันที่เลือก พร้อมชั่วโมงรวมของวันนั้นและของเดือน
+- เลือกวันที่และเดือนได้ ยอดรวมทั้งเดือนแสดงที่การ์ดด้านบนและช่องขวาสุดของตาราง
+- รอบที่ยังไม่ลงเวลาออกงานจะแสดงแบบเรียลไทม์
+- สิทธิ์: ใส่ LINE user id ใน `MANAGER_LINE_IDS` (คั่นด้วย `,`) · โหมดทดลองในเครื่องเปิดได้ทันที
+- โหมดทดลองมีพนักงานตัวอย่าง 4 คนและข้อมูลย้อนหลัง 10 วันให้ลองดู
+
+## โครงสร้าง
+
+| Path | หน้าที่ |
 | --- | --- |
-| `src/client/App.tsx` | App state, persistence, search/filtering, board and trash actions |
-| `src/client/components/` | Sidebar, TopBar, Hero, BoardCard, AddCard, BoardDrawer, modals |
-| `src/client/data/mock.ts` | Starter boards and items |
-| `src/client/lib/helpers.ts` | Progress, image compression, text/file parsing, formatting |
-| `src/client/lib/storage.ts` | LocalStorage repository and size estimate |
-| `src/shared/types.ts` | Shared data model |
-| `public/covers/` | Locally stored cover photos (Unsplash) |
-| `src/worker/` | Existing Freebuff Worker, auth and D1 notes API, kept intact |
-
-The Worker API from the starter is still present, but Pinora's browser UI stores its own state in LocalStorage as requested. The included backend tests still cover that Worker API.
+| `src/client/App.tsx` | หน้าลงเวลา: นาฬิกา, ปุ่มเข้างาน/ออกงาน, สรุปวันนี้, ประวัติ |
+| `src/client/ManagerApp.tsx` | หน้าหัวหน้า: ตารางเวลาเข้า/ออก/ชั่วโมงรายวัน และยอดรวมเดือน |
+| `src/client/lib/liff.ts` | โหลด LIFF SDK, login, ดึง profile + id token |
+| `src/client/lib/api.ts` | เรียก API พร้อม Bearer token |
+| `src/client/lib/format.ts` | จัดรูปแบบเวลา/วัน/เดือน ตามเขตเวลาไทย |
+| `src/worker/auth.ts` | ตรวจ id token กับ LINE และโหมดทดลองในเครื่อง |
+| `src/worker/app.ts` | เส้นทาง API + กฎการลงเวลา |
+| `src/worker/db.ts` | ตาราง `attendance` / `employees` และการสรุปชั่วโมงรายวัน |
+| `src/shared/types.ts` | โมเดลข้อมูลที่ใช้ร่วมกัน |

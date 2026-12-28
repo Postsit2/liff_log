@@ -19,7 +19,7 @@ const runtime = new Miniflare({
             },
           },
         },
-        env: { DB: { type: 'd1', name: 'notes-test' } },
+        env: { DB: { type: 'd1', name: 'attendance-test' } },
       },
     },
   ],
@@ -30,7 +30,6 @@ beforeAll(async () => {
   const db = await runtime.getD1Database('DB')
   env = {
     DB: db as unknown as D1Database,
-    APP_ORIGIN: 'https://app.example.test',
     ASSETS: {
       fetch: async () => new Response('public page'),
     } as unknown as Fetcher,
@@ -39,17 +38,17 @@ beforeAll(async () => {
 afterAll(() => runtime.dispose())
 
 // This identity seam exists only in the app factory. The Worker entrypoint
-// never reads these test headers and always calls the real auth SDK.
+// never reads these test headers and always verifies the LINE id token.
 const app = createApp(async (request) => {
   const sub = request.headers.get('test-user')
-  return sub ? { sub } : null
+  return sub ? { id: sub, name: sub } : null
 })
 const call = (
   path: string,
   user?: string,
   method = 'GET',
   body?: unknown,
-  origin = env.APP_ORIGIN!,
+  origin?: string,
 ) =>
   app.request(
     `https://app.example.test${path}`,
@@ -57,7 +56,7 @@ const call = (
       method,
       headers: {
         ...(user ? { 'test-user': user } : {}),
-        Origin: origin,
+        ...(origin ? { Origin: origin } : {}),
         'Content-Type': 'application/json',
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -65,12 +64,24 @@ const call = (
     env,
   )
 
+type State = {
+  user: { id: string; name: string }
+  mode: string
+  today: {
+    day: string
+    inAt: number | null
+    outAt: number | null
+    minutes: number
+    openSince: number | null
+    records: unknown[]
+  }
+  days: { day: string; minutes: number }[]
+}
+
 test('unauthenticated data routes refuse access and public assets remain public', async () => {
   for (const [path, method] of [
-    ['/api/notes', 'GET'],
-    ['/api/notes', 'POST'],
-    ['/api/notes/absent', 'PATCH'],
-    ['/api/notes/absent', 'DELETE'],
+    ['/api/attendance', 'GET'],
+    ['/api/attendance', 'POST'],
   ]) {
     const response = await call(path!, undefined, method)
     expect(response.status).toBe(401)
@@ -78,117 +89,136 @@ test('unauthenticated data routes refuse access and public assets remain public'
   }
   expect(await (await call('/')).text()).toBe('public page')
   expect((await call('/api/health')).status).toBe(200)
-})
-
-test('create, edit and delete are isolated by the authenticated owner', async () => {
-  const created = await call('/api/notes', 'alice', 'POST', {
-    content: '  First idea  ',
-  })
-  expect(created.status).toBe(201)
-  const { note } = (await created.json()) as {
-    note: { id: string; content: string }
+  const session = (await (await call('/api/session')).json()) as {
+    user: unknown
+    mode: string
   }
-  expect(note.content).toBe('First idea')
-  expect(
-    ((await (await call('/api/notes', 'alice')).json()) as { notes: unknown[] })
-      .notes,
-  ).toHaveLength(1)
-  expect(
-    ((await (await call('/api/notes', 'bob')).json()) as { notes: unknown[] })
-      .notes,
-  ).toHaveLength(0)
-  expect(
-    (
-      await call(`/api/notes/${note.id}`, 'bob', 'PATCH', {
-        content: 'Taken over',
-      })
-    ).status,
-  ).toBe(404)
-  expect((await call(`/api/notes/${note.id}`, 'bob', 'DELETE')).status).toBe(
-    404,
-  )
-  const updated = await call(`/api/notes/${note.id}`, 'alice', 'PATCH', {
-    content: 'Revised idea',
-  })
-  expect(await updated.json()).toMatchObject({
-    note: { content: 'Revised idea' },
-  })
-  expect((await call(`/api/notes/${note.id}`, 'alice', 'DELETE')).status).toBe(
-    200,
-  )
-  expect(
-    ((await (await call('/api/notes', 'alice')).json()) as { notes: unknown[] })
-      .notes,
-  ).toHaveLength(0)
+  expect(session).toMatchObject({ user: null, mode: 'setup' })
 })
 
-test('rejects foreign and absent origins, owner spoofing, malformed input and oversized bodies', async () => {
+test('check-in and check-out work once per session and are isolated by owner', async () => {
+  const started = await call('/api/attendance', 'alice', 'POST', { kind: 'in' })
+  expect(started.status).toBe(201)
+  const open = (await started.json()) as State
+  expect(open.today.records).toHaveLength(1)
+  expect(typeof open.today.inAt).toBe('number')
+  expect(open.today.openSince).not.toBeNull()
+
+  expect(
+    (await call('/api/attendance', 'alice', 'POST', { kind: 'in' })).status,
+  ).toBe(409)
+  expect(
+    (await call('/api/attendance', 'bob', 'POST', { kind: 'out' })).status,
+  ).toBe(409)
+
+  const ended = await call('/api/attendance', 'alice', 'POST', { kind: 'out' })
+  expect(ended.status).toBe(201)
+  const closed = (await ended.json()) as State
+  expect(closed.today.openSince).toBeNull()
+  expect(closed.today.records).toHaveLength(2)
+  expect(closed.today.minutes).toBeGreaterThanOrEqual(0)
+
+  const bobState = (await (await call('/api/attendance', 'bob')).json()) as State
+  expect(bobState.today.records).toHaveLength(0)
+  expect(bobState.days).toHaveLength(0)
+})
+
+test('rejects foreign origins, malformed input and oversized bodies', async () => {
   expect(
     (
-      await call(
-        '/api/notes',
-        'alice',
-        'POST',
-        { content: 'bad' },
-        'https://foreign.example',
-      )
+      await call('/api/attendance', 'alice', 'POST', { kind: 'in' }, 'https://foreign.example')
     ).status,
   ).toBe(403)
+  for (const body of [
+    { kind: 'maybe' },
+    { kind: 'in', note: 'x'.repeat(201) },
+    { kind: 'in', owner_sub: 'bob' },
+    [],
+    null,
+  ]) {
+    expect((await call('/api/attendance', 'carol', 'POST', body)).status).toBe(400)
+  }
+  expect(
+    (await call('/api/attendance', 'carol', 'POST', { kind: 'in', note: 'x'.repeat(9000) }))
+      .status,
+  ).toBe(413)
+})
+
+test('team report shows daily times and monthly totals for managers only', async () => {
+  const bossEnv = { ...env, MANAGER_LINE_IDS: 'boss, alice' }
+  const asBoss = (path: string) =>
+    app.request(
+      `https://app.example.test${path}`,
+      { headers: { 'test-user': 'boss' } },
+      bossEnv,
+    )
+  const day = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10)
+  const month = day.slice(0, 7)
+
+  expect((await asBoss('/api/team')).status).toBe(200)
+  const response = await asBoss(`/api/team?date=${day}&month=${month}`)
+  expect(response.status).toBe(200)
+  const report = (await response.json()) as {
+    date: string
+    month: string
+    members: {
+      id: string
+      name: string
+      day: { inAt: number | null; outAt: number | null; minutes: number; records: unknown[] }
+      month: { minutes: number; days: number }
+    }[]
+    totals: { staff: number; present: number; dayMinutes: number; monthMinutes: number }
+  }
+  expect(report.date).toBe(day)
+  expect(report.totals.staff).toBe(report.members.length)
+  const alice = report.members.find((member) => member.id === 'alice')
+  expect(alice).toBeDefined()
+  expect(typeof alice!.day.inAt).toBe('number')
+  expect(typeof alice!.day.outAt).toBe('number')
+  expect(alice!.month.days).toBeGreaterThanOrEqual(1)
+  expect(report.totals.dayMinutes).toBeGreaterThanOrEqual(alice!.day.minutes)
+
   expect(
     (
       await app.request(
-        'https://app.example.test/api/notes',
-        { method: 'POST', headers: { 'test-user': 'alice' } },
+        'https://app.example.test/api/team',
+        { headers: { 'test-user': 'alice' } },
         env,
       )
     ).status,
   ).toBe(403)
-  for (const body of [
-    { content: ' ' },
-    { content: 1 },
-    { content: 'x'.repeat(1001) },
-    { content: 'hello', owner_sub: 'bob' },
-    [],
-    null,
-  ]) {
-    expect((await call('/api/notes', 'alice', 'POST', body)).status).toBe(400)
-  }
+  expect((await asBoss('/api/team?date=28-12-2026&month=2026-12')).status).toBe(400)
+  expect((await asBoss('/api/team?date=2026-12-28&month=2026-13')).status).toBe(400)
   expect(
-    (await call('/api/notes', 'alice', 'POST', { content: 'x'.repeat(10_000) }))
-      .status,
-  ).toBe(413)
-  const malformed = await app.request(
-    'https://app.example.test/api/notes',
-    {
-      method: 'POST',
-      headers: {
-        'test-user': 'alice',
-        Origin: env.APP_ORIGIN!,
-        'Content-Type': 'application/json',
-      },
-      body: 'not JSON',
-    },
-    env,
-  )
-  expect(malformed.status).toBe(400)
+    (
+      await app.request('https://app.example.test/api/team', {}, bossEnv)
+    ).status,
+  ).toBe(401)
+
+  const session = (await (
+    await app.request(
+      'https://app.example.test/api/session',
+      { headers: { 'test-user': 'boss' } },
+      bossEnv,
+    )
+  ).json()) as { canManage: boolean }
+  expect(session.canManage).toBe(true)
 })
 
-test('missing database reports setup and local preview identity never activates on hosted origins', async () => {
+test('missing database reports setup and preview identity never activates on hosted origins', async () => {
   const noDb = await app.request(
-    'https://app.example.test/api/notes',
+    'https://app.example.test/api/attendance',
     { headers: { 'test-user': 'alice' } },
     { ...env, DB: undefined },
   )
   expect(noDb.status).toBe(503)
+  expect(await currentUser(new Request('https://app.example.test/'), {} as Env)).toBeNull()
   expect(
-    await currentUser(new Request('https://app.example.test/'), {} as Env),
-  ).toBeNull()
-  expect(
-    await currentUser(new Request('http://localhost:5000/'), {
-      APP_ORIGIN: 'https://app.example.test',
-    } as Env),
+    await currentUser(new Request('https://app.example.test/', {
+      headers: { Authorization: 'Bearer token' },
+    }), { ...env, LINE_LOGIN_CHANNEL_ID: '1234567890' }),
   ).toBeNull()
   expect(
     await currentUser(new Request('http://localhost:5000/'), {} as Env),
-  ).toMatchObject({ sub: 'local-preview' })
+  ).toMatchObject({ id: 'local-preview' })
 })

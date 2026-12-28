@@ -1,66 +1,123 @@
-import { createFreebuffAuth } from '@freebuff/auth'
-import type { FreebuffAuth, FreebuffUser } from '@freebuff/auth'
+import type { AttendanceUser, IdentityMode } from '../shared/types'
 
 export type Env = {
   ASSETS: Fetcher
   DB?: D1Database
-  FREEBUFF_CLIENT_ID?: string
-  FREEBUFF_ISSUER?: string
-  APP_ORIGIN?: string
+  /**
+   * LINE Login channel id (or a comma separated list: developing, review,
+   * published). Id tokens are accepted from any listed channel.
+   */
+  LINE_LOGIN_CHANNEL_ID?: string
+  /** Comma separated LINE user ids that may open the team page. */
+  MANAGER_LINE_IDS?: string
 }
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]'])
 
-export function isLocalPreview(request: Request, env: Env): boolean {
-  return (
-    !env.FREEBUFF_CLIENT_ID &&
-    !env.APP_ORIGIN &&
-    LOOPBACK.has(new URL(request.url).hostname)
-  )
+function isLoopback(url: string): boolean {
+  try {
+    return LOOPBACK.has(new URL(url).hostname)
+  } catch {
+    return false
+  }
 }
 
-let cached: { key: string; auth: FreebuffAuth } | undefined
+export function channelIds(env: Env): string[] {
+  return (env.LINE_LOGIN_CHANNEL_ID ?? '')
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean)
+}
 
-export function getAuth(env: Env): FreebuffAuth | null {
-  if (!env.FREEBUFF_CLIENT_ID || !env.APP_ORIGIN) return null
-  // The canonical origin comes from Sites, never from a request Host header.
-  const origin = new URL(env.APP_ORIGIN)
-  const key = JSON.stringify([
-    env.FREEBUFF_CLIENT_ID,
-    env.FREEBUFF_ISSUER,
-    env.APP_ORIGIN,
-  ])
-  if (cached?.key !== key) {
-    cached = {
-      key,
-      auth: createFreebuffAuth({
-        clientId: env.FREEBUFF_CLIENT_ID,
-        issuer: env.FREEBUFF_ISSUER || undefined,
-        baseUrl: env.APP_ORIGIN,
-        allowInsecureLocalhost:
-          origin.protocol === 'http:' && LOOPBACK.has(origin.hostname),
-      }),
-    }
+export function identityMode(request: Request, env: Env): IdentityMode {
+  if (channelIds(env).length > 0) return 'line'
+  return isLoopback(request.url) ? 'preview' : 'setup'
+}
+
+export function managerIds(env: Env): string[] {
+  return (env.MANAGER_LINE_IDS ?? '')
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean)
+}
+
+export function canManage(request: Request, user: AttendanceUser, env: Env): boolean {
+  // Local preview always allows the team page so it can be tried offline.
+  if (identityMode(request, env) === 'preview') return true
+  return managerIds(env).includes(user.id)
+}
+
+type VerifyResponse = {
+  sub?: string
+  name?: string
+  picture?: string
+  exp?: number
+}
+
+/**
+ * Verify a LIFF id token with LINE. The response is cached for the token
+ * lifetime so that repeated API calls do not hit LINE every time.
+ */
+const verified = new Map<string, { user: AttendanceUser; expires: number }>()
+
+async function verifyIdToken(
+  idToken: string,
+  channelId: string,
+): Promise<AttendanceUser | null> {
+  const cacheKey = `${channelId}:${idToken}`
+  const cached = verified.get(cacheKey)
+  if (cached && cached.expires > Date.now()) return cached.user
+
+  let response: Response
+  try {
+    response = await fetch('https://api.line.me/oauth2/v2.1/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ id_token: idToken, client_id: channelId }),
+    })
+  } catch {
+    return null
   }
-  return cached.auth
+  if (!response.ok) return null
+
+  const data = (await response.json().catch(() => null)) as VerifyResponse | null
+  if (!data?.sub) return null
+  if (data.exp && data.exp * 1000 <= Date.now()) return null
+
+  const user: AttendanceUser = {
+    id: data.sub,
+    name: data.name || 'พนักงาน',
+    ...(data.picture ? { picture: data.picture } : {}),
+  }
+  const expires = data.exp ? data.exp * 1000 : Date.now() + 10 * 60_000
+  if (verified.size > 500) verified.clear()
+  verified.set(cacheKey, { user, expires })
+  return user
+}
+
+function bearerToken(request: Request): string | null {
+  const header = request.headers.get('Authorization')
+  if (!header?.startsWith('Bearer ')) return null
+  const token = header.slice(7).trim()
+  return token ? token : null
 }
 
 export async function currentUser(
   request: Request,
   env: Env,
-): Promise<FreebuffUser | null> {
-  const auth = getAuth(env)
-  if (auth) return auth.getUser(request)
-  // A single preview identity keeps first run usable without provisioning.
-  // This fallback never applies on a hosted origin or to incomplete auth config.
-  return isLocalPreview(request, env)
-    ? { sub: 'local-preview', name: 'Local preview' }
+): Promise<AttendanceUser | null> {
+  const channels = channelIds(env)
+  if (channels.length > 0) {
+    const token = bearerToken(request)
+    if (!token) return null
+    for (const channelId of channels) {
+      const user = await verifyIdToken(token, channelId)
+      if (user) return user
+    }
+    return null
+  }
+  // Development identity. It never activates on a hosted origin.
+  return isLoopback(request.url)
+    ? { id: 'local-preview', name: 'พนักงานทดลอง' }
     : null
-}
-
-export function appOrigin(request: Request, env: Env): string | null {
-  return (
-    env.APP_ORIGIN ||
-    (isLocalPreview(request, env) ? new URL(request.url).origin : null)
-  )
 }
