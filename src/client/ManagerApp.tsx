@@ -827,12 +827,32 @@ export function ManagerApp() {
                     className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-[12.5px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
                   />
                 </label>
-                <div className="flex items-end">
+                <div className="flex items-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!navigator.geolocation) {
+                        setError('อุปกรณ์นี้ไม่รองรับ GPS')
+                        return
+                      }
+                      navigator.geolocation.getCurrentPosition(
+                        (pos) => {
+                          setOfficeLat(String(pos.coords.latitude))
+                          setOfficeLon(String(pos.coords.longitude))
+                        },
+                        () => setError('ไม่สามารถดึงพิกัดได้'),
+                        { enableHighAccuracy: true, timeout: 10000 },
+                      )
+                    }}
+                    className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-[12px] font-bold text-slate-600 transition hover:bg-slate-100"
+                  >
+                    ดึง GPS
+                  </button>
                   <button
                     type="button"
                     onClick={saveOffice}
                     disabled={savingOffice}
-                    className="h-10 w-full rounded-xl bg-[#06C755] px-3 text-[12px] font-bold text-white transition hover:bg-[#05b34c] disabled:opacity-60"
+                    className="h-10 flex-1 rounded-xl bg-[#06C755] px-3 text-[12px] font-bold text-white transition hover:bg-[#05b34c] disabled:opacity-60"
                   >
                     {savingOffice ? 'กำลังบันทึก…' : 'บันทึกพิกัด'}
                   </button>
