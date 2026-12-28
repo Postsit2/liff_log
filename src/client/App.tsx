@@ -136,6 +136,12 @@ export function App() {
   const autoAttempted = useRef(false)
 
   useEffect(() => {
+    if (!autoSuccess) return
+    const timer = window.setTimeout(() => setAutoSuccess(false), 3000)
+    return () => window.clearTimeout(timer)
+  }, [autoSuccess])
+
+  useEffect(() => {
     const audio = new Audio('/success.mp3')
     audio.preload = 'auto'
     audioRef.current = audio
