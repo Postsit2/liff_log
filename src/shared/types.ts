@@ -88,6 +88,7 @@ export type ShiftKey =
 export type TeamMember = {
   id: string
   name: string
+  nickname?: string
   picture?: string
   /** Shift / position key assigned to this member. */
   shift: ShiftKey | null

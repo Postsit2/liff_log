@@ -18,7 +18,7 @@ import type {
   Session,
 } from '../shared/types'
 import { connectLiff, type LiffProfile } from './lib/liff'
-import { getAttendance, getOwnLeaveRequests, getSession, punch, requestLeave } from './lib/api'
+import { getAttendance, getNewEmployeeCount, getOwnLeaveRequests, getSession, punch, requestLeave } from './lib/api'
 import {
   clockNow,
   clockTime,
@@ -100,6 +100,21 @@ export function App() {
   const [profile, setProfile] = useState<LiffProfile | null>(null)
   const [session, setSession] = useState<Session | null>(null)
   const [state, setState] = useState<AttendanceState | null>(null)
+  const [newEmployeeCount, setNewEmployeeCount] = useState(0)
+
+  useEffect(() => {
+    if (!session?.canManage) return
+    const loadCount = async () => {
+      try {
+        setNewEmployeeCount(await getNewEmployeeCount(token))
+      } catch {
+        // ignore
+      }
+    }
+    void loadCount()
+    const timer = window.setInterval(loadCount, 30000)
+    return () => window.clearInterval(timer)
+  }, [session, token])
   const [booting, setBooting] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -199,6 +214,16 @@ export function App() {
             ? `ลงเวลาเข้างานแล้ว · ${clockTime(Date.now())}`
             : `ลงเวลาออกงานแล้ว · ขอบคุณสำหรับวันนี้`,
         )
+        try {
+          if ('speechSynthesis' in window) {
+            const utterance = new SpeechSynthesisUtterance('ลงเวลาสำเร็จแล้ว')
+            utterance.lang = 'th-TH'
+            window.speechSynthesis.cancel()
+            window.speechSynthesis.speak(utterance)
+          }
+        } catch {
+          // ignore
+        }
 
       } catch (caught) {
         setError(messageOf(caught))
@@ -722,10 +747,15 @@ export function App() {
             {session?.canManage && (
               <a
                 href="/manager"
-                className="flex h-11 items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white/80 text-[12.5px] font-bold text-slate-600 transition hover:bg-white hover:text-slate-900"
+                className="relative flex h-11 items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white/80 text-[12.5px] font-bold text-slate-600 transition hover:bg-white hover:text-slate-900"
               >
                 <Users className="size-4" />
                 ดูเวลาทั้งทีม
+                {newEmployeeCount > 0 && (
+                  <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-extrabold text-white">
+                    {newEmployeeCount}
+                  </span>
+                )}
               </a>
             )}
 

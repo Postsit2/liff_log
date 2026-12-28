@@ -39,8 +39,10 @@ const schema = [
   `CREATE TABLE IF NOT EXISTS employees (
     owner_sub TEXT PRIMARY KEY,
     name TEXT NOT NULL,
+    nickname TEXT,
     picture TEXT,
     shift TEXT,
+    is_new INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL
   )`,
   `CREATE TABLE IF NOT EXISTS leaves (
@@ -94,6 +96,16 @@ export function ensureSchema(db: D1Database): Promise<void> {
           // Column already exists; ignore.
         }
         try {
+          await db.prepare('ALTER TABLE employees ADD COLUMN nickname TEXT').run()
+        } catch {
+          // Column already exists; ignore.
+        }
+        try {
+          await db.prepare('ALTER TABLE employees ADD COLUMN is_new INTEGER NOT NULL DEFAULT 0').run()
+        } catch {
+          // Column already exists; ignore.
+        }
+        try {
           await db.prepare('ALTER TABLE leave_requests ADD COLUMN decision_note TEXT').run()
         } catch {
           // Column already exists; ignore.
@@ -125,8 +137,10 @@ export type AttendanceRow = {
 export type EmployeeRow = {
   owner_sub: string
   name: string
+  nickname: string | null
   picture: string | null
   shift: string | null
+  is_new: number
 }
 
 export const mapRecord = (row: AttendanceRow): AttendanceRecord => ({
@@ -272,11 +286,33 @@ export async function upsertEmployee(
 ): Promise<void> {
   await db
     .prepare(
-      `INSERT INTO employees (owner_sub, name, picture, shift, updated_at) VALUES (?, ?, ?, NULL, ?)
+      `INSERT INTO employees (owner_sub, name, picture, shift, is_new, updated_at) VALUES (?, ?, ?, NULL, 1, ?)
        ON CONFLICT(owner_sub) DO UPDATE SET name = excluded.name, picture = excluded.picture, updated_at = excluded.updated_at`,
     )
     .bind(id, name, picture ?? null, Date.now())
     .run()
+}
+
+export async function setEmployeeNickname(
+  db: D1Database,
+  id: string,
+  nickname: string,
+): Promise<void> {
+  await db
+    .prepare('UPDATE employees SET nickname = ?, updated_at = ? WHERE owner_sub = ?')
+    .bind(nickname, Date.now(), id)
+    .run()
+}
+
+export async function countNewEmployees(db: D1Database): Promise<number> {
+  const row = await db
+    .prepare('SELECT COUNT(*) AS c FROM employees WHERE is_new = 1')
+    .first<{ c: number }>()
+  return row?.c ?? 0
+}
+
+export async function acknowledgeNewEmployees(db: D1Database): Promise<void> {
+  await db.prepare('UPDATE employees SET is_new = 0').run()
 }
 
 export async function setEmployeeShift(

@@ -23,6 +23,9 @@ import {
   monthKeyOf,
   seedPreviewTeam,
   setEmployeeShift,
+  setEmployeeNickname,
+  countNewEmployees,
+  acknowledgeNewEmployees,
   setSetting,
   summarizeDay,
   summarizeDays,
@@ -280,7 +283,6 @@ export function createApp(authenticate: Authenticate = currentUser) {
       .prepare('SELECT shift FROM employees WHERE owner_sub = ?')
       .bind(user.id)
       .first<{ shift: string | null }>()
-    await upsertEmployee(db, user.id, user.name, user.picture)
     return {
       user,
       mode: identityMode(c.req.raw, c.env),
@@ -668,6 +670,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
       return {
         id: employee.owner_sub,
         name: employee.name,
+        ...(employee.nickname ? { nickname: employee.nickname } : {}),
         ...(employee.picture ? { picture: employee.picture } : {}),
         shift: (employee.shift as TeamMember['shift']) ?? null,
         day,
@@ -741,6 +744,16 @@ export function createApp(authenticate: Authenticate = currentUser) {
     return { date, month }
   }
 
+  app.get('/api/team/new-count', async (c) => {
+    const count = await countNewEmployees(c.get('db'))
+    return c.json({ count })
+  })
+
+  app.post('/api/team/new-ack', async (c) => {
+    await acknowledgeNewEmployees(c.get('db'))
+    return c.json({ ok: true })
+  })
+
   app.get('/api/team', async (c) => {
     const range = readRange(c)
     if (!range) return c.json({ error: 'รูปแบบวันที่หรือเดือนไม่ถูกต้อง' }, 400)
@@ -796,7 +809,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
     if (!body || typeof body !== 'object' || Array.isArray(body))
       return c.json({ error: 'ข้อมูลพนักงานไม่ถูกต้อง' }, 400)
     const record = body as Record<string, unknown>
-    if (Object.keys(record).some((key) => !['memberId', 'shift'].includes(key)))
+    if (Object.keys(record).some((key) => !['memberId', 'shift', 'nickname'].includes(key)))
       return c.json({ error: 'ข้อมูลพนักงานไม่ถูกต้อง' }, 400)
     if (typeof record.memberId !== 'string')
       return c.json({ error: 'ข้อมูลพนักงานไม่ถูกต้อง' }, 400)
@@ -809,8 +822,12 @@ export function createApp(authenticate: Authenticate = currentUser) {
       'manager',
       'owner',
     ])
-    if (typeof record.shift !== 'string' || !allowedShifts.has(record.shift))
-      return c.json({ error: 'ประเภทกะไม่ถูกต้อง' }, 400)
+    if (record.shift !== undefined) {
+      if (typeof record.shift !== 'string' || !allowedShifts.has(record.shift))
+        return c.json({ error: 'ประเภทกะไม่ถูกต้อง' }, 400)
+    }
+    if (record.nickname !== undefined && typeof record.nickname !== 'string')
+      return c.json({ error: 'ชื่อเล่นไม่ถูกต้อง' }, 400)
 
     const db = c.get('db')
     const employee = await db
@@ -819,13 +836,24 @@ export function createApp(authenticate: Authenticate = currentUser) {
       .first<{ owner_sub: string }>()
     if (!employee) return c.json({ error: 'ไม่พบพนักงานคนนี้' }, 404)
 
-    await setEmployeeShift(db, record.memberId, record.shift)
-    await insertAudit(
-      db,
-      c.get('user').id,
-      'shift_changed',
-      `${record.memberId} -> ${record.shift}`,
-    )
+    if (typeof record.shift === 'string') {
+      await setEmployeeShift(db, record.memberId, record.shift)
+      await insertAudit(
+        db,
+        c.get('user').id,
+        'shift_changed',
+        `${record.memberId} -> ${record.shift}`,
+      )
+    }
+    if (typeof record.nickname === 'string') {
+      await setEmployeeNickname(db, record.memberId, record.nickname)
+      await insertAudit(
+        db,
+        c.get('user').id,
+        'nickname_changed',
+        `${record.memberId} -> ${record.nickname}`,
+      )
+    }
     return c.json({ ok: true })
   })
 

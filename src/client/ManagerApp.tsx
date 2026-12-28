@@ -27,6 +27,9 @@ import {
   getTeamReport,
   notifyDaily,
   saveEmployeeShift,
+  saveEmployeeNickname,
+  getNewEmployeeCount,
+  acknowledgeNewEmployees,
   deleteHoliday,
   saveHoliday,
   saveOfficeSettings,
@@ -128,21 +131,26 @@ function MemberRow({
   now,
   busy,
   busyShift,
+  busyNickname,
   busyDeleteId,
   onToggleLeave,
   onShiftChange,
+  onNicknameChange,
   onDeleteRecord,
 }: {
   member: TeamMember
   now: number
   busy: boolean
   busyShift: boolean
+  busyNickname: boolean
   busyDeleteId: string | null
   onToggleLeave: (member: TeamMember) => void
   onShiftChange: (member: TeamMember, shift: string) => void
+  onNicknameChange: (member: TeamMember, nickname: string) => void
   onDeleteRecord: (id: string) => void
 }) {
   const [expanded, setExpanded] = useState(false)
+  const [nickname, setNickname] = useState(member.nickname ?? '')
   const openMinutes = member.day.openSince
     ? Math.max(0, (now - member.day.openSince) / 60_000)
     : 0
@@ -195,6 +203,23 @@ function MemberRow({
         <p className="mt-0.5 truncate text-[9.5px] font-medium text-slate-400 select-all">
           {member.id}
         </p>
+        <div className="mt-1 flex items-center gap-1.5">
+          <input
+            type="text"
+            value={nickname}
+            onChange={(event) => setNickname(event.target.value)}
+            placeholder="ชื่อเล่น"
+            className="h-7 w-24 rounded-lg border border-slate-200 bg-white px-1.5 text-[10px] font-semibold text-slate-600 outline-none focus:border-[#06C755]"
+          />
+          <button
+            type="button"
+            onClick={() => onNicknameChange(member, nickname)}
+            disabled={busyNickname}
+            className="h-7 rounded-lg border border-slate-200 bg-white px-1.5 text-[10px] font-semibold text-slate-500 transition hover:bg-slate-100 disabled:opacity-60"
+          >
+            {busyNickname ? '...' : 'บันทึก'}
+          </button>
+        </div>
         <div className="mt-1 flex items-center gap-1.5">
           <select
             value={member.shift ?? 'standard'}
@@ -505,6 +530,7 @@ export function ManagerApp() {
   >([])
   const [busyId, setBusyId] = useState<string | null>(null)
   const [busyShiftId, setBusyShiftId] = useState<string | null>(null)
+  const [busyNicknameId, setBusyNicknameId] = useState<string | null>(null)
   const [busyDeleteId, setBusyDeleteId] = useState<string | null>(null)
   const [notifying, setNotifying] = useState(false)
   const [holidays, setHolidays] = useState<{ day: string; note: string | null }[]>([])
@@ -567,6 +593,7 @@ export function ManagerApp() {
       const next = await getTeamReport(token, date, month)
       setReport(next)
       setWorkStart(next.workStart)
+      void acknowledgeNewEmployees(token).catch(() => {})
       setOfficeLat(next.office.lat === null ? '' : String(next.office.lat))
       setOfficeLon(next.office.lon === null ? '' : String(next.office.lon))
       setOfficeRadius(next.office.radius === null ? '100' : String(next.office.radius))
@@ -668,6 +695,23 @@ export function ManagerApp() {
       }
     },
     [busyShiftId, token, load],
+  )
+
+  const changeNickname = useCallback(
+    async (member: TeamMember, nickname: string) => {
+      if (busyNicknameId) return
+      setBusyNicknameId(member.id)
+      setError(null)
+      try {
+        await saveEmployeeNickname(token, member.id, nickname)
+        await load()
+      } catch (caught) {
+        setError(messageOf(caught))
+      } finally {
+        setBusyNicknameId(null)
+      }
+    },
+    [busyNicknameId, token, load],
   )
 
   const deleteRecord = useCallback(
@@ -933,9 +977,11 @@ export function ManagerApp() {
                       now={now}
                       busy={busyId === member.id}
                       busyShift={busyShiftId === member.id}
+                      busyNickname={busyNicknameId === member.id}
                       busyDeleteId={busyDeleteId}
                       onToggleLeave={toggleLeave}
                       onShiftChange={changeShift}
+                      onNicknameChange={changeNickname}
                       onDeleteRecord={deleteRecord}
                     />
                   ))}

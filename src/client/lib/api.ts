@@ -104,6 +104,29 @@ export async function saveEmployeeShift(
   await readJson<{ ok: boolean }>(response)
 }
 
+export async function saveEmployeeNickname(
+  token: string | null,
+  memberId: string,
+  nickname: string,
+): Promise<void> {
+  const response = await fetch(
+    '/api/team/employee',
+    request(token, { method: 'PUT', body: JSON.stringify({ memberId, nickname }) }),
+  )
+  await readJson<{ ok: boolean }>(response)
+}
+
+export async function getNewEmployeeCount(token: string | null): Promise<number> {
+  const response = await fetch('/api/team/new-count', request(token))
+  const data = await readJson<{ count: number }>(response)
+  return data.count
+}
+
+export async function acknowledgeNewEmployees(token: string | null): Promise<void> {
+  const response = await fetch('/api/team/new-ack', request(token, { method: 'POST' }))
+  await readJson<{ ok: boolean }>(response)
+}
+
 export async function deleteAttendanceRecord(
   token: string | null,
   id: string,
