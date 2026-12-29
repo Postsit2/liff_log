@@ -515,7 +515,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
     const db = c.get('db')
     const monthStartMs = Date.parse(`${month}-01T00:00:00+07:00`)
     const monthEndMs = Date.parse(`${lastDayOfMonth(month)}T23:59:59+07:00`)
-    const [employees, monthRows, leaveRows, holidayRows, auditRows, savedStart, officeLat, officeLon, officeRadius] =
+    const [employees, monthRows, leaveRows, holidayRows, auditRows, savedStart, officeLat, officeLon, officeRadius, savedShifts] =
       await Promise.all([
         db
           .prepare('SELECT owner_sub, name, picture, shift FROM employees ORDER BY name')
@@ -542,11 +542,20 @@ export function createApp(authenticate: Authenticate = currentUser) {
         getSetting(db, 'office_lat'),
         getSetting(db, 'office_lon'),
         getSetting(db, 'office_radius'),
+        getSetting(db, 'shift_configs'),
       ])
 
     const candidate = savedStart ?? c.env.WORK_START_TIME ?? WORK_START_DEFAULT
     const workStart = TIME_PATTERN.test(candidate) ? candidate : WORK_START_DEFAULT
     const startMinutes = parseTime(workStart)
+    let shiftOverrides: Record<string, { start?: string; late?: number; forcedOut?: string | null; offOnHoly?: boolean }> = {}
+    if (savedShifts) {
+      try {
+        shiftOverrides = JSON.parse(savedShifts)
+      } catch {
+        shiftOverrides = {}
+      }
+    }
     const leaveByUser = new Map<string, Set<string>>()
     for (const row of leaveRows.results) {
       if (!leaveByUser.has(row.owner_sub)) leaveByUser.set(row.owner_sub, new Set())
@@ -586,7 +595,21 @@ export function createApp(authenticate: Authenticate = currentUser) {
         manager: { start: '05:00', late: 60, forcedOut: '20:00', offOnHoly: true, hasSchedule: true },
         owner: { start: '', late: 0, forcedOut: null, offOnHoly: false, hasSchedule: false },
       }
-      return fixed[key] ?? fixed.manager!
+      const base = fixed[key] ?? fixed.manager!
+      const override = shiftOverrides[key]
+      if (!override) return base
+      return {
+        ...base,
+        start: typeof override.start === 'string' && TIME_PATTERN.test(override.start) ? override.start : base.start,
+        late: typeof override.late === 'number' && Number.isFinite(override.late) ? override.late : base.late,
+        forcedOut:
+          override.forcedOut === null
+            ? null
+            : typeof override.forcedOut === 'string' && TIME_PATTERN.test(override.forcedOut)
+              ? override.forcedOut
+              : base.forcedOut,
+        offOnHoly: typeof override.offOnHoly === 'boolean' ? override.offOnHoly : base.offOnHoly,
+      }
     }
     const capMinutes = (day: DaySummary, cfg: ReturnType<typeof shiftConfig>): number => {
       if (!cfg.hasSchedule || !cfg.forcedOut) return day.minutes
@@ -925,6 +948,80 @@ export function createApp(authenticate: Authenticate = currentUser) {
     return c.json({ ok: true })
   })
 
+  /* ------------------------------ shift times (manager) --------------------- */
+
+  app.get('/api/team/shifts', async (c) => {
+    const denied = await guard(c, authenticate, true)
+    if (denied) return denied
+    const db = c.get('db')
+    const raw = await getSetting(db, 'shift_configs')
+    let overrides: Record<string, unknown> = {}
+    if (raw) {
+      try {
+        overrides = JSON.parse(raw)
+      } catch {
+        overrides = {}
+      }
+    }
+    const defaults: Record<string, { start: string; late: number; forcedOut: string | null; offOnHoly: boolean }> = {
+      back: { start: '05:30', late: 10, forcedOut: '12:00', offOnHoly: true },
+      cashier_am: { start: '05:30', late: 10, forcedOut: '16:00', offOnHoly: false },
+      cashier_pm: { start: '10:00', late: 10, forcedOut: '20:00', offOnHoly: true },
+      cleaner: { start: '10:00', late: 10, forcedOut: '16:00', offOnHoly: true },
+      manager: { start: '05:00', late: 60, forcedOut: '20:00', offOnHoly: true },
+    }
+    const shifts = Object.keys(defaults).map((key) => {
+      const base = defaults[key]!
+      const override = (overrides[key] ?? {}) as Record<string, unknown>
+      return {
+        key,
+        start: typeof override.start === 'string' && TIME_PATTERN.test(override.start) ? override.start : base.start,
+        late: typeof override.late === 'number' && Number.isFinite(override.late) ? override.late : base.late,
+        forcedOut:
+          override.forcedOut === null
+            ? null
+            : typeof override.forcedOut === 'string' && TIME_PATTERN.test(override.forcedOut)
+              ? override.forcedOut
+              : base.forcedOut,
+        offOnHoly: typeof override.offOnHoly === 'boolean' ? override.offOnHoly : base.offOnHoly,
+      }
+    })
+    return c.json({ shifts })
+  })
+
+  app.put('/api/team/shifts', async (c) => {
+    const denied = await guard(c, authenticate, true)
+    if (denied) return denied
+    const body: unknown = await c.req.json().catch(() => null)
+    if (!body || typeof body !== 'object' || Array.isArray(body))
+      return c.json({ error: 'ข้อมูลกะไม่ถูกต้อง' }, 400)
+    const record = body as Record<string, unknown>
+    if (!Array.isArray(record.shifts)) return c.json({ error: 'ข้อมูลกะไม่ถูกต้อง' }, 400)
+    const allowedKeys = new Set(['back', 'cashier_am', 'cashier_pm', 'cleaner', 'manager'])
+    const shifts: Record<string, { start: string; late: number; forcedOut: string | null; offOnHoly: boolean }> = {}
+    for (const item of record.shifts) {
+      if (!item || typeof item !== 'object' || Array.isArray(item))
+        return c.json({ error: 'ข้อมูลกะไม่ถูกต้อง' }, 400)
+      const s = item as Record<string, unknown>
+      if (typeof s.key !== 'string' || !allowedKeys.has(s.key))
+        return c.json({ error: 'กะไม่ถูกต้อง' }, 400)
+      if (typeof s.start !== 'string' || !TIME_PATTERN.test(s.start))
+        return c.json({ error: 'รูปแบบเวลาไม่ถูกต้อง (HH:MM)' }, 400)
+      if (typeof s.late !== 'number' || !Number.isFinite(s.late) || s.late < 0)
+        return c.json({ error: 'ค่ามาสายไม่ถูกต้อง' }, 400)
+      if (s.forcedOut !== null && (typeof s.forcedOut !== 'string' || !TIME_PATTERN.test(s.forcedOut)))
+        return c.json({ error: 'รูปแบบเวลาออกงานไม่ถูกต้อง (HH:MM)' }, 400)
+      if (typeof s.offOnHoly !== 'boolean')
+        return c.json({ error: 'ค่าวันหยุดไม่ถูกต้อง' }, 400)
+      shifts[s.key] = { start: s.start, late: s.late, forcedOut: s.forcedOut as string | null, offOnHoly: s.offOnHoly }
+    }
+    const db = c.get('db')
+    const user = c.get('user')
+    await setSetting(db, 'shift_configs', JSON.stringify(shifts))
+    await insertAudit(db, user.id, 'shift_configs_changed', null)
+    return c.json({ ok: true })
+  })
+
   /* ------------------------ leave requests (manager) ------------------------ */
 
   app.get('/api/team/leave-requests', async (c) => {
@@ -1038,6 +1135,29 @@ export function createApp(authenticate: Authenticate = currentUser) {
     const db = c.get('db')
     await db.prepare('DELETE FROM holidays WHERE day = ?').bind(day).run()
     await insertAudit(db, c.get('user').id, 'holiday_deleted', day)
+    return c.json({ ok: true })
+  })
+
+  app.put('/api/team/holiday', async (c) => {
+    const denied = await guard(c, authenticate, true)
+    if (denied) return denied
+    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null
+    if (!body || typeof body.oldDay !== 'string' || !isDayKey(body.oldDay))
+      return c.json({ error: 'วันที่ไม่ถูกต้อง' }, 400)
+    if (typeof body.newDay !== 'string' || !isDayKey(body.newDay))
+      return c.json({ error: 'วันที่ไม่ถูกต้อง' }, 400)
+    const note = typeof body.note === 'string' ? body.note.trim().slice(0, 100) : null
+    const db = c.get('db')
+    if (body.newDay !== body.oldDay) {
+      await db.prepare('DELETE FROM holidays WHERE day = ?').bind(body.oldDay).run()
+    }
+    await db
+      .prepare(
+        'INSERT OR REPLACE INTO holidays (day, note, created_at) VALUES (?, ?, ?)',
+      )
+      .bind(body.newDay, note, Date.now())
+      .run()
+    await insertAudit(db, c.get('user').id, 'holiday_edited', `${body.oldDay} -> ${body.newDay}`)
     return c.json({ ok: true })
   })
 

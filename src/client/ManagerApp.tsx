@@ -17,11 +17,15 @@ import type {
   TeamReport,
 } from '../shared/types'
 import { connectLiff } from './lib/liff'
+import type { ShiftConfig } from './lib/api'
 import {
   deleteAttendanceRecord,
   decideLeaveRequest,
   getAuditLog,
   getHolidays,
+  getShiftConfigs,
+  saveShiftConfigs,
+  updateHoliday,
   getLeaveRequests,
   getSession,
   getTeamReport,
@@ -446,6 +450,7 @@ function HolidaysSection({
   setHolidayNote,
   onSave,
   onDelete,
+  onUpdate,
   onNotify,
   notifying,
 }: {
@@ -456,9 +461,13 @@ function HolidaysSection({
   setHolidayNote: (v: string) => void
   onSave: () => void
   onDelete: (day: string) => void
+  onUpdate: (oldDay: string, newDay: string, note: string) => Promise<void>
   onNotify: () => void
   notifying: boolean
 }) {
+  const [editingDay, setEditingDay] = useState<string | null>(null)
+  const [editDay, setEditDay] = useState('')
+  const [editNote, setEditNote] = useState('')
   return (
     <section className="mt-3 rounded-[26px] border border-white bg-white/90 p-4 shadow-[0_20px_50px_-44px_rgba(15,23,42,0.4)]">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -496,20 +505,69 @@ function HolidaysSection({
       </div>
       {holidays.length > 0 && (
         <ul className="mt-2 space-y-1">
-          {holidays.map((h) => (
-            <li key={h.day} className="flex items-center justify-between gap-2 text-[11px] text-slate-600">
-              <span>
-                {h.day} {h.note ? `· ${h.note}` : ''}
-              </span>
-              <button
-                type="button"
-                onClick={() => onDelete(h.day)}
-                className="text-rose-600 hover:underline"
-              >
-                ลบ
-              </button>
-            </li>
-          ))}
+          {holidays.map((h) =>
+            editingDay === h.day ? (
+              <li key={h.day} className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
+                <input
+                  type="date"
+                  value={editDay}
+                  onChange={(event) => setEditDay(event.target.value)}
+                  className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
+                />
+                <input
+                  type="text"
+                  value={editNote}
+                  onChange={(event) => setEditNote(event.target.value)}
+                  placeholder="หมายเหตุ"
+                  className="h-8 flex-1 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!editDay) return
+                    await onUpdate(h.day, editDay, editNote)
+                    setEditingDay(null)
+                  }}
+                  className="rounded-lg bg-[#06C755] px-2 py-1 text-[10px] font-bold text-white"
+                >
+                  บันทึก
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditingDay(null)}
+                  className="rounded-lg border border-slate-200 px-2 py-1 text-[10px] font-bold text-slate-600"
+                >
+                  ยกเลิก
+                </button>
+              </li>
+            ) : (
+              <li key={h.day} className="flex items-center justify-between gap-2 text-[11px] text-slate-600">
+                <span>
+                  {h.day} {h.note ? `· ${h.note}` : ''}
+                </span>
+                <span className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingDay(h.day)
+                      setEditDay(h.day)
+                      setEditNote(h.note ?? '')
+                    }}
+                    className="text-sky-600 hover:underline"
+                  >
+                    แก้ไข
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDelete(h.day)}
+                    className="text-rose-600 hover:underline"
+                  >
+                    ลบ
+                  </button>
+                </span>
+              </li>
+            ),
+          )}
         </ul>
       )}
     </section>
@@ -557,6 +615,11 @@ export function ManagerApp() {
   const [busyDeleteId, setBusyDeleteId] = useState<string | null>(null)
   const [notifying, setNotifying] = useState(false)
   const [holidays, setHolidays] = useState<{ day: string; note: string | null }[]>([])
+  const [shiftConfigs, setShiftConfigs] = useState<ShiftConfig[]>([])
+  const [editingHoliday, setEditingHoliday] = useState<string | null>(null)
+  const [editingHolidayDay, setEditingHolidayDay] = useState('')
+  const [editingHolidayNote, setEditingHolidayNote] = useState('')
+  const [savingShifts, setSavingShifts] = useState(false)
   const [leaveRequests, setLeaveRequests] = useState<
     {
       id: string
@@ -627,6 +690,11 @@ export function ManagerApp() {
       }
       try {
         setHolidays(await getHolidays(token, month))
+      } catch {
+        // ignore
+      }
+      try {
+        setShiftConfigs(await getShiftConfigs(token))
       } catch {
         // ignore
       }
@@ -1048,6 +1116,78 @@ export function ManagerApp() {
               )}
             </section>
 
+            <section className="mt-3 rounded-[26px] border border-white bg-white/90 p-4 shadow-[0_20px_50px_-44px_rgba(15,23,42,0.4)]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-[13px] font-extrabold text-slate-800">เวลาเข้า-ออกของแต่ละกะ</h2>
+                <button
+                  type="button"
+                  disabled={savingShifts}
+                  onClick={async () => {
+                    setSavingShifts(true)
+                    setError(null)
+                    try {
+                      await saveShiftConfigs(token, shiftConfigs)
+                    } catch (caught) {
+                      setError(messageOf(caught))
+                    } finally {
+                      setSavingShifts(false)
+                    }
+                  }}
+                  className="rounded-xl bg-[#06C755] px-3 py-1.5 text-[11px] font-bold text-white transition hover:bg-[#05b34c] disabled:opacity-60"
+                >
+                  {savingShifts ? 'กำลังบันทึก…' : 'บันทึก'}
+                </button>
+              </div>
+              <div className="mt-3 space-y-2">
+                {shiftConfigs.map((shift, index) => (
+                  <div key={shift.key} className="grid grid-cols-1 gap-2 rounded-xl border border-slate-100 bg-slate-50 p-3 sm:grid-cols-4">
+                    <div className="text-[12px] font-bold text-slate-700">
+                      {SHIFT_LABELS[shift.key] ?? shift.key}
+                    </div>
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[10px] font-bold text-slate-400">เวลาเข้า</span>
+                      <input
+                        type="time"
+                        value={shift.start}
+                        onChange={(event) => {
+                          const next = [...shiftConfigs]
+                          next[index] = { ...shift, start: event.target.value }
+                          setShiftConfigs(next)
+                        }}
+                        className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-[12px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[10px] font-bold text-slate-400">เวลาออก (ว่าง = ไม่จำกัด)</span>
+                      <input
+                        type="time"
+                        value={shift.forcedOut ?? ''}
+                        onChange={(event) => {
+                          const next = [...shiftConfigs]
+                          next[index] = { ...shift, forcedOut: event.target.value || null }
+                          setShiftConfigs(next)
+                        }}
+                        className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-[12px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
+                      />
+                    </label>
+                    <label className="flex items-center gap-2 pt-5">
+                      <input
+                        type="checkbox"
+                        checked={shift.offOnHoly}
+                        onChange={(event) => {
+                          const next = [...shiftConfigs]
+                          next[index] = { ...shift, offOnHoly: event.target.checked }
+                          setShiftConfigs(next)
+                        }}
+                        className="size-4"
+                      />
+                      <span className="text-[11px] font-semibold text-slate-600">หยุดวันพระ</span>
+                    </label>
+                  </div>
+                ))}
+              </div>
+            </section>
+
             <HolidaysSection
               holidays={holidays}
               holidayInput={holidayInput}
@@ -1068,6 +1208,14 @@ export function ManagerApp() {
               onDelete={async (day) => {
                 try {
                   await deleteHoliday(token, day)
+                  setHolidays(await getHolidays(token, month))
+                } catch (caught) {
+                  setError(messageOf(caught))
+                }
+              }}
+              onUpdate={async (oldDay, newDay, note) => {
+                try {
+                  await updateHoliday(token, oldDay, newDay, note || undefined)
                   setHolidays(await getHolidays(token, month))
                 } catch (caught) {
                   setError(messageOf(caught))

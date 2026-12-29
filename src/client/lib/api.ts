@@ -243,6 +243,47 @@ export async function decideLeaveRequest(
   await readJson<{ ok: boolean }>(response)
 }
 
+export type ShiftConfig = {
+  key: string
+  start: string
+  late: number
+  forcedOut: string | null
+  offOnHoly: boolean
+}
+
+export async function getShiftConfigs(token: string | null): Promise<ShiftConfig[]> {
+  const response = await fetch('/api/team/shifts', request(token))
+  const body = await readJson<{ shifts: ShiftConfig[] }>(response)
+  return body.shifts
+}
+
+export async function saveShiftConfigs(
+  token: string | null,
+  shifts: ShiftConfig[],
+): Promise<void> {
+  const response = await fetch(
+    '/api/team/shifts',
+    request(token, { method: 'PUT', body: JSON.stringify({ shifts }) }),
+  )
+  await readJson<{ ok: boolean }>(response)
+}
+
+export async function updateHoliday(
+  token: string | null,
+  oldDay: string,
+  newDay: string,
+  note?: string,
+): Promise<void> {
+  const response = await fetch(
+    '/api/team/holiday',
+    request(token, {
+      method: 'PUT',
+      body: JSON.stringify({ oldDay, newDay, note: note || null }),
+    }),
+  )
+  await readJson<{ ok: boolean }>(response)
+}
+
 export async function getHolidays(
   token: string | null,
   month?: string,
