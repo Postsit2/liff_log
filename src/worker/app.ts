@@ -4,6 +4,7 @@ import type {
   AttendanceStatus,
   AttendanceUser,
   DaySummary,
+  IdentityMode,
   PunchKind,
   ShiftKey,
   TeamMember,
@@ -197,6 +198,258 @@ function statusOf(
 }
 
 /** Tests inject identities; production always verifies the LINE id token. */
+const buildTeamReport = async (
+  db: D1Database,
+  env: Env,
+  date: string,
+  month: string,
+  mode: IdentityMode = 'line',
+): Promise<TeamReport> => {
+  const monthStartMs = Date.parse(`${month}-01T00:00:00+07:00`)
+  const monthEndMs = Date.parse(`${lastDayOfMonth(month)}T23:59:59+07:00`)
+  const [employees, monthRows, leaveRows, holidayRows, auditRows, savedStart, officeLat, officeLon, officeRadius, savedShifts] =
+    await Promise.all([
+      db
+        .prepare('SELECT owner_sub, name, picture, shift FROM employees ORDER BY name')
+        .all<EmployeeRow>(),
+      db
+        .prepare(
+                       'SELECT owner_sub, id, kind, at, day, note, photo_key FROM attendance WHERE day >= ? AND day <= ? ORDER BY at',
+        )
+        .bind(`${month}-01`, lastDayOfMonth(month))
+        .all<TeamRow>(),
+      db
+        .prepare('SELECT owner_sub, day FROM leaves WHERE day >= ? AND day <= ?')
+        .bind(`${month}-01`, lastDayOfMonth(month))
+        .all<{ owner_sub: string; day: string }>(),
+      db
+        .prepare('SELECT day FROM holidays WHERE day >= ? AND day <= ?')
+        .bind(`${month}-01`, lastDayOfMonth(month))
+        .all<{ day: string }>(),
+      db
+        .prepare('SELECT detail FROM audit_log WHERE action = ? AND at >= ? AND at <= ?')
+        .bind('record_deleted', monthStartMs, monthEndMs)
+        .all<{ detail: string | null }>(),
+      getSetting(db, WORK_START_KEY),
+      getSetting(db, 'office_lat'),
+      getSetting(db, 'office_lon'),
+      getSetting(db, 'office_radius'),
+      getSetting(db, 'shift_configs'),
+    ])
+
+  const candidate = savedStart ?? env.WORK_START_TIME ?? WORK_START_DEFAULT
+  const workStart = TIME_PATTERN.test(candidate) ? candidate : WORK_START_DEFAULT
+  const startMinutes = parseTime(workStart)
+  let shiftOverrides: Record<string, { start?: string; late?: number; forcedOut?: string | null; offOnHoly?: boolean }> = {}
+  if (savedShifts) {
+    try {
+      shiftOverrides = JSON.parse(savedShifts)
+    } catch {
+      shiftOverrides = {}
+    }
+  }
+  const leaveByUser = new Map<string, Set<string>>()
+  for (const row of leaveRows.results) {
+    if (!leaveByUser.has(row.owner_sub)) leaveByUser.set(row.owner_sub, new Set())
+    leaveByUser.get(row.owner_sub)!.add(row.day)
+  }
+  const onLeave = new Set(
+    [...leaveByUser.entries()]
+      .filter(([, days]) => days.has(date))
+      .map(([user]) => user),
+  )
+  const manualHolidays = new Set(holidayRows.results.map((row) => row.day))
+  const adjustmentsByUser = new Map<string, number>()
+  for (const row of auditRows.results) {
+    const id = (row.detail || '').split(' ')[0]
+    if (id) adjustmentsByUser.set(id, (adjustmentsByUser.get(id) ?? 0) + 1)
+  }
+  const todayKey = dayKeyOf(Date.now())
+  const weekday = weekdayOf(date)
+  const compareToToday = date.localeCompare(todayKey)
+
+  const rows = monthRows.results
+  const shiftConfig = (shift: string | null) => {
+    const key = shift ?? 'standard'
+    if (key === 'standard')
+      return {
+        start: workStart,
+        late: 0,
+        forcedOut: null as string | null,
+        offOnHoly: true,
+        hasSchedule: true,
+      }
+    const fixed: Record<string, { start: string; late: number; forcedOut: string | null; offOnHoly: boolean; hasSchedule: boolean }> = {
+      back: { start: '05:30', late: 10, forcedOut: '12:00', offOnHoly: true, hasSchedule: true },
+      cashier_am: { start: '05:30', late: 10, forcedOut: '16:00', offOnHoly: false, hasSchedule: true },
+      cashier_pm: { start: '10:00', late: 10, forcedOut: '20:00', offOnHoly: true, hasSchedule: true },
+      cleaner: { start: '10:00', late: 10, forcedOut: '16:00', offOnHoly: true, hasSchedule: true },
+      manager: { start: '05:00', late: 60, forcedOut: '20:00', offOnHoly: true, hasSchedule: true },
+      owner: { start: '', late: 0, forcedOut: null, offOnHoly: false, hasSchedule: false },
+    }
+    const base = fixed[key] ?? fixed.manager!
+    const override = shiftOverrides[key]
+    if (!override) return base
+    return {
+      ...base,
+      start: typeof override.start === 'string' && TIME_PATTERN.test(override.start) ? override.start : base.start,
+      late: typeof override.late === 'number' && Number.isFinite(override.late) ? override.late : base.late,
+      forcedOut:
+        override.forcedOut === null
+          ? null
+          : typeof override.forcedOut === 'string' && TIME_PATTERN.test(override.forcedOut)
+            ? override.forcedOut
+            : base.forcedOut,
+      offOnHoly: typeof override.offOnHoly === 'boolean' ? override.offOnHoly : base.offOnHoly,
+    }
+  }
+  const capMinutes = (day: DaySummary, cfg: ReturnType<typeof shiftConfig>): number => {
+    if (!cfg.hasSchedule || !cfg.forcedOut) return day.minutes
+    const forcedMin = parseTime(cfg.forcedOut)
+    const dayStart = Date.parse(`${day.day}T00:00:00+07:00`)
+    const forcedTs = dayStart + forcedMin * 60_000
+    let totalMs = 0
+    let open: number | null = null
+    for (const r of [...day.records].sort((a, b) => a.at - b.at)) {
+      if (r.kind === 'in') {
+        if (open === null) open = r.at
+      } else if (open !== null) {
+        const out = Math.min(r.at, forcedTs)
+        if (out > open) totalMs += out - open
+        open = null
+      }
+    }
+    if (open !== null) {
+      const closeAt = Math.min(Date.now(), forcedTs)
+      if (closeAt > open) totalMs += closeAt - open
+    }
+    return Math.round(totalMs / 60_000)
+  }
+  const otMinutes = (day: DaySummary, cfg: ReturnType<typeof shiftConfig>): number => {
+    if (!cfg.hasSchedule || !cfg.forcedOut) return 0
+    const forcedMin = parseTime(cfg.forcedOut)
+    const dayStart = Date.parse(`${day.day}T00:00:00+07:00`)
+    const forcedTs = dayStart + forcedMin * 60_000
+    let totalMs = 0
+    let open: number | null = null
+    for (const r of [...day.records].sort((a, b) => a.at - b.at)) {
+      if (r.kind === 'in') {
+        if (open === null) open = r.at
+      } else if (open !== null) {
+        const start = Math.max(open, forcedTs)
+        if (r.at > start) totalMs += r.at - start
+        open = null
+      }
+    }
+    return Math.round(totalMs / 60_000)
+  }
+  const monthDayKeys: string[] = []
+  const lastDayNum = Number(lastDayOfMonth(month).slice(8, 10))
+  for (let d = 1; d <= lastDayNum; d++)
+    monthDayKeys.push(`${month}-${String(d).padStart(2, '0')}`)
+
+  const members: TeamMember[] = employees.results.map((employee) => {
+    const ownRows = rows.filter((row) => row.owner_sub === employee.owner_sub)
+    const dayRows = ownRows.filter((row) => row.day === date)
+    const summarizedMonthDays = summarizeDays(ownRows)
+    const rawDay = dayRows.length > 0 ? summarizeDay(date, dayRows) : emptyDay(date)
+    const cfg = shiftConfig(employee.shift)
+    const dayMinutes = capMinutes(rawDay, cfg)
+    const dayOt = otMinutes(rawDay, cfg)
+    const day = { ...rawDay, minutes: dayMinutes, otMinutes: dayOt, openSince: cfg.forcedOut && rawDay.openSince && Date.now() >= Date.parse(`${date}T00:00:00+07:00`) + parseTime(cfg.forcedOut) * 60_000 ? null : rawDay.openSince }
+    const monthMinutes = summarizedMonthDays.reduce((sum, entry) => sum + capMinutes(entry, cfg), 0)
+    const monthOt = summarizedMonthDays.reduce((sum, entry) => sum + otMinutes(entry, cfg), 0)
+    const shiftStartMinutes = cfg.hasSchedule ? parseTime(cfg.start) : startMinutes
+    const userLeaveDays = leaveByUser.get(employee.owner_sub) ?? new Set<string>()
+    const monthDayStatuses = monthDayKeys.map((dk) => {
+      const dkRows = ownRows.filter((r) => r.day === dk)
+      const raw = dkRows.length > 0 ? summarizeDay(dk, dkRows) : emptyDay(dk)
+      const mins = capMinutes(raw, cfg)
+      const wd = weekdayOf(dk)
+      const cmp = dk.localeCompare(todayKey)
+      const isHol = isWanPhra(dk) || manualHolidays.has(dk)
+      const st = statusOf(
+        { day: { records: raw.records, inAt: raw.inAt } },
+        {
+          onLeave: userLeaveDays.has(dk),
+          weekday: wd,
+          compareToToday: cmp,
+          startMinutes: shiftStartMinutes,
+          lateMinutes: cfg.late,
+          isHoliday: isHol,
+          offOnHoly: cfg.offOnHoly,
+          hasSchedule: cfg.hasSchedule,
+        },
+      )
+      return { day: dk, status: st, minutes: mins, inAt: raw.inAt, outAt: raw.outAt }
+    })
+    return {
+      id: employee.owner_sub,
+      name: employee.name,
+      ...(employee.nickname ? { nickname: employee.nickname } : {}),
+      ...(employee.picture ? { picture: employee.picture } : {}),
+      shift: (employee.shift as TeamMember['shift']) ?? null,
+      day,
+      month: {
+        minutes: monthMinutes,
+        otMinutes: monthOt,
+        days: summarizedMonthDays.filter((entry) => entry.records.length > 0).length,
+      },
+      monthDays: monthDayStatuses,
+      adjustments: adjustmentsByUser.get(employee.owner_sub) ?? 0,
+      status: statusOf({ day }, {
+        onLeave: onLeave.has(employee.owner_sub),
+        weekday,
+        compareToToday,
+        startMinutes: shiftStartMinutes,
+        lateMinutes: cfg.late,
+        isHoliday: isWanPhra(date) || manualHolidays.has(date),
+        offOnHoly: cfg.offOnHoly,
+        hasSchedule: cfg.hasSchedule,
+      }),
+    }
+  })
+
+  const order: Record<AttendanceStatus, number> = {
+    late: 0,
+    'on-time': 1,
+    pending: 2,
+    leave: 3,
+    off: 4,
+    absent: 5,
+  }
+  members.sort(
+    (a, b) => order[a.status] - order[b.status] || a.name.localeCompare(b.name, 'th'),
+  )
+
+  const count = (status: AttendanceStatus) =>
+    members.filter((member) => member.status === status).length
+
+  return {
+    date,
+    month,
+    mode,
+    workStart,
+    office: {
+      lat: officeLat ? Number(officeLat) : null,
+      lon: officeLon ? Number(officeLon) : null,
+      radius: officeRadius ? Number(officeRadius) : null,
+    },
+    members,
+    totals: {
+      staff: members.length,
+      present: members.filter((member) => member.day.records.length > 0).length,
+      onTime: count('on-time'),
+      late: count('late'),
+      absent: count('absent'),
+      leave: count('leave'),
+      dayMinutes: members.reduce((sum, member) => sum + member.day.minutes, 0),
+      monthMinutes: members.reduce((sum, member) => sum + member.month.minutes, 0),
+      monthOtMinutes: members.reduce((sum, member) => sum + member.month.otMinutes, 0),
+    },
+  }
+}
+
 export function createApp(authenticate: Authenticate = currentUser) {
   const app = new Hono<AppContext>()
 
@@ -507,256 +760,9 @@ export function createApp(authenticate: Authenticate = currentUser) {
   app.use('/api/team', teamGuard)
   app.use('/api/team/*', teamGuard)
 
-  const buildReport = async (
-    c: Context<AppContext>,
-    date: string,
-    month: string,
-  ): Promise<TeamReport> => {
-    const db = c.get('db')
-    const monthStartMs = Date.parse(`${month}-01T00:00:00+07:00`)
-    const monthEndMs = Date.parse(`${lastDayOfMonth(month)}T23:59:59+07:00`)
-    const [employees, monthRows, leaveRows, holidayRows, auditRows, savedStart, officeLat, officeLon, officeRadius, savedShifts] =
-      await Promise.all([
-        db
-          .prepare('SELECT owner_sub, name, picture, shift FROM employees ORDER BY name')
-          .all<EmployeeRow>(),
-        db
-          .prepare(
-                         'SELECT owner_sub, id, kind, at, day, note, photo_key FROM attendance WHERE day >= ? AND day <= ? ORDER BY at',
-          )
-          .bind(`${month}-01`, lastDayOfMonth(month))
-          .all<TeamRow>(),
-        db
-          .prepare('SELECT owner_sub, day FROM leaves WHERE day >= ? AND day <= ?')
-          .bind(`${month}-01`, lastDayOfMonth(month))
-          .all<{ owner_sub: string; day: string }>(),
-        db
-          .prepare('SELECT day FROM holidays WHERE day >= ? AND day <= ?')
-          .bind(`${month}-01`, lastDayOfMonth(month))
-          .all<{ day: string }>(),
-        db
-          .prepare('SELECT detail FROM audit_log WHERE action = ? AND at >= ? AND at <= ?')
-          .bind('record_deleted', monthStartMs, monthEndMs)
-          .all<{ detail: string | null }>(),
-        getSetting(db, WORK_START_KEY),
-        getSetting(db, 'office_lat'),
-        getSetting(db, 'office_lon'),
-        getSetting(db, 'office_radius'),
-        getSetting(db, 'shift_configs'),
-      ])
 
-    const candidate = savedStart ?? c.env.WORK_START_TIME ?? WORK_START_DEFAULT
-    const workStart = TIME_PATTERN.test(candidate) ? candidate : WORK_START_DEFAULT
-    const startMinutes = parseTime(workStart)
-    let shiftOverrides: Record<string, { start?: string; late?: number; forcedOut?: string | null; offOnHoly?: boolean }> = {}
-    if (savedShifts) {
-      try {
-        shiftOverrides = JSON.parse(savedShifts)
-      } catch {
-        shiftOverrides = {}
-      }
-    }
-    const leaveByUser = new Map<string, Set<string>>()
-    for (const row of leaveRows.results) {
-      if (!leaveByUser.has(row.owner_sub)) leaveByUser.set(row.owner_sub, new Set())
-      leaveByUser.get(row.owner_sub)!.add(row.day)
-    }
-    const onLeave = new Set(
-      [...leaveByUser.entries()]
-        .filter(([, days]) => days.has(date))
-        .map(([user]) => user),
-    )
-    const manualHolidays = new Set(holidayRows.results.map((row) => row.day))
-    const adjustmentsByUser = new Map<string, number>()
-    for (const row of auditRows.results) {
-      const id = (row.detail || '').split(' ')[0]
-      if (id) adjustmentsByUser.set(id, (adjustmentsByUser.get(id) ?? 0) + 1)
-    }
-    const todayKey = dayKeyOf(Date.now())
-    const weekday = weekdayOf(date)
-    const compareToToday = date.localeCompare(todayKey)
-
-    const rows = monthRows.results
-    const shiftConfig = (shift: string | null) => {
-      const key = shift ?? 'standard'
-      if (key === 'standard')
-        return {
-          start: workStart,
-          late: 0,
-          forcedOut: null as string | null,
-          offOnHoly: true,
-          hasSchedule: true,
-        }
-      const fixed: Record<string, { start: string; late: number; forcedOut: string | null; offOnHoly: boolean; hasSchedule: boolean }> = {
-        back: { start: '05:30', late: 10, forcedOut: '12:00', offOnHoly: true, hasSchedule: true },
-        cashier_am: { start: '05:30', late: 10, forcedOut: '16:00', offOnHoly: false, hasSchedule: true },
-        cashier_pm: { start: '10:00', late: 10, forcedOut: '20:00', offOnHoly: true, hasSchedule: true },
-        cleaner: { start: '10:00', late: 10, forcedOut: '16:00', offOnHoly: true, hasSchedule: true },
-        manager: { start: '05:00', late: 60, forcedOut: '20:00', offOnHoly: true, hasSchedule: true },
-        owner: { start: '', late: 0, forcedOut: null, offOnHoly: false, hasSchedule: false },
-      }
-      const base = fixed[key] ?? fixed.manager!
-      const override = shiftOverrides[key]
-      if (!override) return base
-      return {
-        ...base,
-        start: typeof override.start === 'string' && TIME_PATTERN.test(override.start) ? override.start : base.start,
-        late: typeof override.late === 'number' && Number.isFinite(override.late) ? override.late : base.late,
-        forcedOut:
-          override.forcedOut === null
-            ? null
-            : typeof override.forcedOut === 'string' && TIME_PATTERN.test(override.forcedOut)
-              ? override.forcedOut
-              : base.forcedOut,
-        offOnHoly: typeof override.offOnHoly === 'boolean' ? override.offOnHoly : base.offOnHoly,
-      }
-    }
-    const capMinutes = (day: DaySummary, cfg: ReturnType<typeof shiftConfig>): number => {
-      if (!cfg.hasSchedule || !cfg.forcedOut) return day.minutes
-      const forcedMin = parseTime(cfg.forcedOut)
-      const dayStart = Date.parse(`${day.day}T00:00:00+07:00`)
-      const forcedTs = dayStart + forcedMin * 60_000
-      let totalMs = 0
-      let open: number | null = null
-      for (const r of [...day.records].sort((a, b) => a.at - b.at)) {
-        if (r.kind === 'in') {
-          if (open === null) open = r.at
-        } else if (open !== null) {
-          const out = Math.min(r.at, forcedTs)
-          if (out > open) totalMs += out - open
-          open = null
-        }
-      }
-      if (open !== null) {
-        const closeAt = Math.min(Date.now(), forcedTs)
-        if (closeAt > open) totalMs += closeAt - open
-      }
-      return Math.round(totalMs / 60_000)
-    }
-    const otMinutes = (day: DaySummary, cfg: ReturnType<typeof shiftConfig>): number => {
-      if (!cfg.hasSchedule || !cfg.forcedOut) return 0
-      const forcedMin = parseTime(cfg.forcedOut)
-      const dayStart = Date.parse(`${day.day}T00:00:00+07:00`)
-      const forcedTs = dayStart + forcedMin * 60_000
-      let totalMs = 0
-      let open: number | null = null
-      for (const r of [...day.records].sort((a, b) => a.at - b.at)) {
-        if (r.kind === 'in') {
-          if (open === null) open = r.at
-        } else if (open !== null) {
-          const start = Math.max(open, forcedTs)
-          if (r.at > start) totalMs += r.at - start
-          open = null
-        }
-      }
-      return Math.round(totalMs / 60_000)
-    }
-    const monthDayKeys: string[] = []
-    const lastDayNum = Number(lastDayOfMonth(month).slice(8, 10))
-    for (let d = 1; d <= lastDayNum; d++)
-      monthDayKeys.push(`${month}-${String(d).padStart(2, '0')}`)
-
-    const members: TeamMember[] = employees.results.map((employee) => {
-      const ownRows = rows.filter((row) => row.owner_sub === employee.owner_sub)
-      const dayRows = ownRows.filter((row) => row.day === date)
-      const summarizedMonthDays = summarizeDays(ownRows)
-      const rawDay = dayRows.length > 0 ? summarizeDay(date, dayRows) : emptyDay(date)
-      const cfg = shiftConfig(employee.shift)
-      const dayMinutes = capMinutes(rawDay, cfg)
-      const dayOt = otMinutes(rawDay, cfg)
-      const day = { ...rawDay, minutes: dayMinutes, otMinutes: dayOt, openSince: cfg.forcedOut && rawDay.openSince && Date.now() >= Date.parse(`${date}T00:00:00+07:00`) + parseTime(cfg.forcedOut) * 60_000 ? null : rawDay.openSince }
-      const monthMinutes = summarizedMonthDays.reduce((sum, entry) => sum + capMinutes(entry, cfg), 0)
-      const monthOt = summarizedMonthDays.reduce((sum, entry) => sum + otMinutes(entry, cfg), 0)
-      const shiftStartMinutes = cfg.hasSchedule ? parseTime(cfg.start) : startMinutes
-      const userLeaveDays = leaveByUser.get(employee.owner_sub) ?? new Set<string>()
-      const monthDayStatuses = monthDayKeys.map((dk) => {
-        const dkRows = ownRows.filter((r) => r.day === dk)
-        const raw = dkRows.length > 0 ? summarizeDay(dk, dkRows) : emptyDay(dk)
-        const mins = capMinutes(raw, cfg)
-        const wd = weekdayOf(dk)
-        const cmp = dk.localeCompare(todayKey)
-        const isHol = isWanPhra(dk) || manualHolidays.has(dk)
-        const st = statusOf(
-          { day: { records: raw.records, inAt: raw.inAt } },
-          {
-            onLeave: userLeaveDays.has(dk),
-            weekday: wd,
-            compareToToday: cmp,
-            startMinutes: shiftStartMinutes,
-            lateMinutes: cfg.late,
-            isHoliday: isHol,
-            offOnHoly: cfg.offOnHoly,
-            hasSchedule: cfg.hasSchedule,
-          },
-        )
-        return { day: dk, status: st, minutes: mins, inAt: raw.inAt, outAt: raw.outAt }
-      })
-      return {
-        id: employee.owner_sub,
-        name: employee.name,
-        ...(employee.nickname ? { nickname: employee.nickname } : {}),
-        ...(employee.picture ? { picture: employee.picture } : {}),
-        shift: (employee.shift as TeamMember['shift']) ?? null,
-        day,
-        month: {
-          minutes: monthMinutes,
-          otMinutes: monthOt,
-          days: summarizedMonthDays.filter((entry) => entry.records.length > 0).length,
-        },
-        monthDays: monthDayStatuses,
-        adjustments: adjustmentsByUser.get(employee.owner_sub) ?? 0,
-        status: statusOf({ day }, {
-          onLeave: onLeave.has(employee.owner_sub),
-          weekday,
-          compareToToday,
-          startMinutes: shiftStartMinutes,
-          lateMinutes: cfg.late,
-          isHoliday: isWanPhra(date) || manualHolidays.has(date),
-          offOnHoly: cfg.offOnHoly,
-          hasSchedule: cfg.hasSchedule,
-        }),
-      }
-    })
-
-    const order: Record<AttendanceStatus, number> = {
-      late: 0,
-      'on-time': 1,
-      pending: 2,
-      leave: 3,
-      off: 4,
-      absent: 5,
-    }
-    members.sort(
-      (a, b) => order[a.status] - order[b.status] || a.name.localeCompare(b.name, 'th'),
-    )
-
-    const count = (status: AttendanceStatus) =>
-      members.filter((member) => member.status === status).length
-
-    return {
-      date,
-      month,
-      mode: identityMode(c.req.raw, c.env),
-      workStart,
-      office: {
-        lat: officeLat ? Number(officeLat) : null,
-        lon: officeLon ? Number(officeLon) : null,
-        radius: officeRadius ? Number(officeRadius) : null,
-      },
-      members,
-      totals: {
-        staff: members.length,
-        present: members.filter((member) => member.day.records.length > 0).length,
-        onTime: count('on-time'),
-        late: count('late'),
-        absent: count('absent'),
-        leave: count('leave'),
-        dayMinutes: members.reduce((sum, member) => sum + member.day.minutes, 0),
-        monthMinutes: members.reduce((sum, member) => sum + member.month.minutes, 0),
-        monthOtMinutes: members.reduce((sum, member) => sum + member.month.otMinutes, 0),
-      },
-    }
-  }
+  const buildReport = async (c: Context<AppContext>, date: string, month: string) =>
+    buildTeamReport(c.get('db'), c.env, date, month, identityMode(c.req.raw, c.env))
 
   const readRange = (
     c: Context<AppContext>,
@@ -1206,4 +1212,38 @@ export function createApp(authenticate: Authenticate = currentUser) {
     ),
   )
   return app
+}
+
+export async function runDailyNotify(env: Env): Promise<void> {
+  const token = env.LINE_CHANNEL_ACCESS_TOKEN
+  if (!token) return
+  const db = env.DB
+  if (!db) return
+  await ensureSchema(db)
+  const today = dayKeyOf(Date.now())
+  const month = today.slice(0, 7)
+  const report = await buildTeamReport(db, env, today, month, 'line')
+  const late = report.members.filter((member) => member.status === 'late')
+  const absent = report.members.filter((member) => member.status === 'absent')
+  const text = [
+    `สรุปประจำวัน ${today}`,
+    `มาสาย ${late.length} คน: ${late.map((member) => member.name).join(', ') || '-'}`,
+    `ขาด ${absent.length} คน: ${absent.map((member) => member.name).join(', ') || '-'}`,
+  ].join('\n')
+  const recipients = (env.MANAGER_LINE_IDS ?? '')
+    .split(',')
+    .map((value) => value.trim())
+    .filter(Boolean)
+  for (const recipient of recipients) {
+    try {
+      await fetch('https://api.line.me/v2/bot/message/push', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ to: recipient, messages: [{ type: 'text', text }] }),
+      })
+    } catch {
+      // Ignore individual delivery failures.
+    }
+  }
+  await insertAudit(db, recipients[0] ?? 'system', 'daily_notify_auto', today)
 }

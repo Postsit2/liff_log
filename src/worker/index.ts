@@ -1,4 +1,4 @@
-import { createApp } from './app'
+import { createApp, runDailyNotify } from './app'
 import type { Env } from './auth'
 
 const app = createApp()
@@ -17,5 +17,12 @@ export default {
         { status: 503, headers: { 'Cache-Control': 'private, no-store' } },
       )
     }
+  },
+  async scheduled(
+    _event: ScheduledEvent,
+    env: Env,
+    ctx: ExecutionContext,
+  ): Promise<void> {
+    ctx.waitUntil(runDailyNotify(env))
   },
 }
