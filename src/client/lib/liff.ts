@@ -48,26 +48,20 @@ async function connect(): Promise<LiffSession | null> {
   await sdk.init({ liffId: LIFF_ID, withLoginOnExternalBrowser: true })
   const inClient = typeof sdk.isInClient === 'function' ? sdk.isInClient() : false
 
-  // External browser: redirect to LINE login when needed.
-  if (!inClient && !sdk.isLoggedIn()) {
-    sdk.login({ scope: 'openid profile' })
+  // External browser: trigger LINE login automatically when needed.
+  if (!sdk.isLoggedIn()) {
+    if (!inClient) {
+      sdk.login({ scope: 'openid profile', redirectUri: window.location.href })
+    }
     return null
   }
-
-  // In the LINE app the user should already be logged in after init.
-  if (!sdk.isLoggedIn()) return null
 
   const profile = await sdk.getProfile()
   const idToken = sdk.getIDToken()
   if (!idToken) {
-    // Retry consent in external browsers when the id token is missing.
+    // Ask for consent again in external browsers when the id token is missing.
     if (!inClient) {
-      try {
-        sdk.logout?.()
-      } catch {
-        // ignore
-      }
-      sdk.login({ scope: 'openid profile' })
+      sdk.login({ scope: 'openid profile', redirectUri: window.location.href })
     }
     return null
   }
