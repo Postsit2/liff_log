@@ -25,7 +25,7 @@ declare global {
   }
 }
 
-const LIFF_ID = (import.meta.env.VITE_LIFF_ID as string | undefined)?.trim()
+const LIFF_ID = ((import.meta.env.VITE_LIFF_ID as string | undefined)?.trim() || '2013465452-8Pr1w2Me')
 
 /** True when a LIFF id was set at build time. */
 export const hasLiffId = Boolean(LIFF_ID)
