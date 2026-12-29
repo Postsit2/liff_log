@@ -17,7 +17,7 @@ import type {
   PunchKind,
   Session,
 } from '../shared/types'
-import { connectLiff, type LiffProfile } from './lib/liff'
+import { connectLiff, getLastLiffError, type LiffProfile } from './lib/liff'
 import { getAttendance, getNewEmployeeCount, getOwnLeaveRequests, getSession, punch, requestLeave } from './lib/api'
 import {
   clockNow,
@@ -180,9 +180,12 @@ export function App() {
         if (liff) {
           idToken = liff.idToken
           if (!cancelled) setProfile(liff.profile)
+        } else {
+          const reason = getLastLiffError()
+          if (!cancelled && reason) setError(`LIFF: ${reason}`)
         }
-      } catch {
-        // LIFF is optional during development; the server decides the mode.
+      } catch (caught) {
+        if (!cancelled) setError(`LIFF error: ${messageOf(caught)}`)
       }
       try {
         const current = await getSession(idToken)
@@ -275,14 +278,14 @@ export function App() {
     try {
       const liff = await connectLiff()
       if (liff) {
-        // Reload so the normal boot flow runs with the new session.
         window.location.reload()
         return
       }
-      // If no redirect happened, retry the boot flow.
-      window.location.reload()
+      const reason = getLastLiffError()
+      if (reason) setError(`LIFF: ${reason}`)
+      else window.location.reload()
     } catch (caught) {
-      setError(messageOf(caught))
+      setError(`LIFF error: ${messageOf(caught)}`)
       setLoginBusy(false)
     }
   }
@@ -382,6 +385,11 @@ export function App() {
                   ถ้าล็อกอินแล้วขึ้น 401 ให้ตรวจสอบว่า LIFF app เปิด scope "openid, profile"
                   ใน LINE Console → LIFF → app → Scope
                 </p>
+                <div className="mx-auto mt-4 max-w-[420px] rounded-2xl bg-slate-50 px-4 py-3 text-left text-[11px] leading-[1.7] text-slate-500">
+                  <p>LIFF ID: {import.meta.env.VITE_LIFF_ID || '(not set)'}</p>
+                  <p>Mode: {mode}</p>
+                  <p>Last LIFF error: {getLastLiffError() || '(none)'}</p>
+                </div>
                 <button
                   type="button"
                   onClick={handleLogin}
