@@ -247,7 +247,7 @@ function MemberRow({
         </div>
         )}
         <div className="mt-1 flex items-center gap-1.5">
-          {canManage && (
+          {canManage ? (
           <select
             value={member.shift ?? 'standard'}
             disabled={busyShift}
@@ -260,6 +260,10 @@ function MemberRow({
               </option>
             ))}
           </select>
+          ) : (
+          <span className="text-[10px] font-semibold text-slate-600">
+            {SHIFT_LABELS[member.shift ?? 'standard'] ?? member.shift}
+          </span>
           )}
           {busyShift && <Loader2 className="size-3 animate-spin text-slate-400" />}
           {shiftTimeRange(member.shift, workStart) && (
