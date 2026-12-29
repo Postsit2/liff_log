@@ -18,7 +18,13 @@ bun test
 ## เปิดใช้ LINE จริง (LIFF)
 
 1. สร้าง LINE Login channel (ประเภท LIFF) ที่ <https://developers.line.biz/console/>
-2. ตั้ง Endpoint URL เป็นโดเมนของแอป และเปิด scope `profile`, `openid`
+2. ตั้ง Endpoint URL เป็นโดเมนของแอป (HTTPS) และเปิด scope `profile`, `openid`
+3. ตรวจสอบการตั้งค่า LIFF ใน LINE Developers Console → Providers → channel → แท็บ LIFF → LIFF app:
+   - Status: Published (ไม่ใช่ Developing สำหรับผู้ใช้ทั่วไป)
+   - Endpoint URL: URL ของเว็บที่ deploy แล้ว (เช่น `https://checkin-line-rpd8a9.freebuff.site`)
+   - Scope: เลือก `profile` และ `openid` (ต้องมี `openid` ไม่เช่นนั้น `getIDToken()` จะเป็น null)
+   - Bot link feature: ตามต้องการ (ไม่จำเป็นสำหรับการลงเวลา)
+   - Size: Full (แนะนำ)
 3. ตั้งค่า:
 
 | ที่ไหน | ชื่อค่า | ค่า |
@@ -44,6 +50,18 @@ VITE_LIFF_ID=2001234567-AbCdEfGh
 LIFF ID (`VITE_LIFF_ID`) ไม่ใช่ Channel ID: หน้าตาเป็น `<Channel ID>-<ตัวอักษร>` เช่น `2013463555-AbCdEfGh`
 หาได้ที่ LINE Developers Console → channel → แท็บ LIFF → LIFF ID
 ถ้าใช้ channel หลายตัว (Developing / Review / Published) ให้ใส่ Channel ID ทุกตัวใน `LINE_LOGIN_CHANNEL_ID`
+
+## ตรวจสอบเมื่อล็อกอินไม่สำเร็จ
+
+- เปิดหน้าผ่าน `https://liff.line.me/<LIFF ID>` ไม่ใช่ URL ของเว็บโดยตรง
+- LINE Developers Console → Providers → channel → แท็บ LIFF → LIFF app:
+  - Status เป็น Published
+  - Endpoint URL เป็น HTTPS และตรงกับโดเมนที่ deploy แล้ว
+  - Scope เลือก `profile` และ `openid`
+- Worker secret `LINE_LOGIN_CHANNEL_ID` ต้องตรงกับ Channel ID ของ LIFF channel (คั่นด้วย `,` ได้)
+- Build-time `VITE_LIFF_ID` ต้องตรงกับ LIFF ID (รูปแบบ `<Channel ID>-<อักษร>`)
+- ถ้าเปิดจากภายนอก LINE แล้วยังไม่ redirect ให้กดปุ่ม "เข้าสู่ระบบด้วย LINE"
+- ถ้าได้ 401 หลังล็อกอิน ให้ตรวจสอบ scope `openid` และ Channel ID อีกครั้ง
 
 ## API
 

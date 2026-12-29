@@ -377,8 +377,12 @@ export function App() {
             {mode === 'line' && (
               <>
                 <p className="mx-auto mt-3 max-w-[420px] text-[11px] leading-[1.7] text-slate-400">
-                  ถ้าล็อกอินแล้วขึ้น 401 ให้ตรวจสอบว่า LIFF app เปิด scope "openid, profile"
-                  ใน LINE Console → LIFF → app → Scope
+                  ถ้าล็อกอินแล้วขึ้น 401 ให้ตรวจสอบ:
+                  1) LINE Console → LIFF → app → Scope เปิด `profile` และ `openid`
+                  2) Endpoint URL ตรงกับโดเมนที่ deploy แล้ว
+                  3) LIFF app Status เป็น Published
+                  4) Worker secret `LINE_LOGIN_CHANNEL_ID` ตรงกับ Channel ID ของ LIFF channel
+                  5) ค่า `VITE_LIFF_ID` ตรงกับ LIFF ID ที่ใช้เปิดหน้า (รูปแบบ ChannelID-ตัวอักษร)
                 </p>
                 <button
                   type="button"
