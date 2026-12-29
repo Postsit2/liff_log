@@ -128,9 +128,7 @@ export function App() {
   const [now, setNow] = useState(() => Date.now())
   // A ref lock stops double taps from sending two punches at once.
   const busy = useRef(false)
-  const selfieInputRef = useRef<HTMLInputElement>(null)
   const audioRef = useRef<HTMLAudioElement | null>(null)
-  const [cameraBlocked, setCameraBlocked] = useState(false)
   const [autoPrompt, setAutoPrompt] = useState<PunchKind | null>(null)
   const [autoSuccess, setAutoSuccess] = useState(false)
   const autoAttempted = useRef(false)
@@ -270,108 +268,6 @@ export function App() {
     [state?.user, token],
   )
 
-  const compressImage = useCallback(async (file: File): Promise<File> => {
-    return new Promise((resolve) => {
-      const img = new Image()
-      const url = URL.createObjectURL(file)
-      img.onload = () => {
-        URL.revokeObjectURL(url)
-        const maxDim = 640
-        let { width, height } = img
-        if (width > height && width > maxDim) {
-          height = Math.round((height * maxDim) / width)
-          width = maxDim
-        } else if (height >= width && height > maxDim) {
-          width = Math.round((width * maxDim) / height)
-          height = maxDim
-        }
-        const canvas = document.createElement('canvas')
-        canvas.width = width
-        canvas.height = height
-        const ctx = canvas.getContext('2d')
-        if (!ctx) {
-          resolve(file)
-          return
-        }
-        ctx.drawImage(img, 0, 0, width, height)
-        canvas.toBlob(
-          (blob) => {
-            if (!blob) {
-              resolve(file)
-              return
-            }
-            resolve(new File([blob], file.name.replace(/\.[^.]+$/, '.jpg'), { type: 'image/jpeg' }))
-          },
-          'image/jpeg',
-          0.6,
-        )
-      }
-      img.onerror = () => {
-        URL.revokeObjectURL(url)
-        resolve(file)
-      }
-      img.src = url
-    })
-  }, [])
-
-  const tryCamera = useCallback(async () => {
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraBlocked(true)
-      return
-    }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user' },
-      })
-      stream.getTracks().forEach((track) => track.stop())
-      selfieInputRef.current?.click()
-    } catch {
-      setCameraBlocked(true)
-    }
-  }, [])
-
-  const captureSelfie = useCallback(async (): Promise<File | null> => {
-    if (!navigator.mediaDevices?.getUserMedia) return null
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user' },
-      })
-      const video = document.createElement('video')
-      video.srcObject = stream
-      video.muted = true
-      await video.play()
-      await new Promise<void>((resolve) => {
-        if (video.readyState >= 2) resolve()
-        else video.onloadedmetadata = () => resolve()
-      })
-      const maxDim = 640
-      let width = video.videoWidth || 640
-      let height = video.videoHeight || 480
-      if (width > height && width > maxDim) {
-        height = Math.round((height * maxDim) / width)
-        width = maxDim
-      } else if (height >= width && height > maxDim) {
-        width = Math.round((width * maxDim) / height)
-        height = maxDim
-      }
-      const canvas = document.createElement('canvas')
-      canvas.width = width
-      canvas.height = height
-      const ctx = canvas.getContext('2d')
-      if (!ctx) {
-        stream.getTracks().forEach((t) => t.stop())
-        return null
-      }
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
-      stream.getTracks().forEach((t) => t.stop())
-      const blob = await new Promise<Blob | null>((resolve) =>
-        canvas.toBlob(resolve, 'image/jpeg', 0.6),
-      )
-      if (!blob) return null
-      return new File([blob], 'selfie.jpg', { type: 'image/jpeg' })
-    } catch {
-      return null
-    }
   useEffect(() => {
     if (autoAttempted.current) return
     if (!state?.user) return
@@ -387,20 +283,7 @@ export function App() {
     } else {
       setNotice('ลงเวลาครบแล้วสำหรับวันนี้')
     }
-  }, [state, handlePunch, captureSelfie, compressImage])
-
-  }, [])
-
-  const handleSelfieChange = useCallback(
-    async (event: React.ChangeEvent<HTMLInputElement>) => {
-      const file = event.target.files?.[0]
-      event.target.value = ''
-      if (!file) return
-      const compressed = await compressImage(file)
-      await handlePunch('in', compressed)
-    },
-    [handlePunch, compressImage],
-  )
+  }, [state])
 
   const today = state?.today ?? null
   const isWorking = Boolean(today?.openSince)
@@ -601,15 +484,6 @@ export function App() {
 
               </div>
             </section>
-
-            <input
-              ref={selfieInputRef}
-              type="file"
-              accept="image/*"
-              capture="user"
-              className="hidden"
-              onChange={handleSelfieChange}
-            />
 
             {(notice || error) && (
               <div
