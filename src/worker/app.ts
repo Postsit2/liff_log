@@ -1205,11 +1205,13 @@ export function createApp(authenticate: Authenticate = currentUser) {
       ? c.json({ error: 'Endpoint not found.' }, 404)
       : c.env.ASSETS.fetch(c.req.raw),
   )
-  app.onError(() =>
-    Response.json(
-      { error: 'เกิดข้อผิดพลาดในระบบ กรุณาลองอีกครั้ง' },
+  app.onError((err) => {
+    console.error('UNHANDLED', err)
+    return Response.json(
+      { error: 'เกิดข้อผิดพลาดในระบบ กรุณาลองอีกครั้ง', detail: String(err?.message ?? err) },
       { status: 500, headers: { 'Cache-Control': 'private, no-store' } },
-    ),
+    )
+  },
   )
   return app
 }
