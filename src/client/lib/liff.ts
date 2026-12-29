@@ -44,48 +44,28 @@ function loadSdk(): Promise<LiffSdk> {
 }
 
 let pending: Promise<LiffSession | null> | null = null
-let lastError: string | null = null
 
 async function connect(): Promise<LiffSession | null> {
-  lastError = null
-  if (!LIFF_ID) {
-    lastError = 'VITE_LIFF_ID is not set at build time'
-    return null
-  }
-  const sdk = await loadSdk().catch((error: unknown) => {
-    lastError = `failed to load LIFF SDK: ${error instanceof Error ? error.message : String(error)}`
-    throw error
-  })
-  await sdk.init({ liffId: LIFF_ID, withLoginOnExternalBrowser: true }).catch((error: unknown) => {
-    lastError = `liff.init failed: ${error instanceof Error ? error.message : String(error)}`
-    throw error
-  })
+  if (!LIFF_ID) return null
+  const sdk = await loadSdk()
+  await sdk.init({ liffId: LIFF_ID, withLoginOnExternalBrowser: true })
   const inClient = typeof sdk.isInClient === 'function' ? sdk.isInClient() : false
 
-  // External browser: make sure we redirect to LINE login when needed.
+  // External browser: redirect to LINE login when needed.
   if (!inClient && !sdk.isLoggedIn()) {
-    lastError = 'not logged in in external browser; redirecting to LINE login'
-    console.warn('[LIFF]', lastError)
     sdk.login({ scope: 'openid profile' })
     return null
   }
 
-  // In the LINE app the user should already be logged in after init. If not,
-  // there is nothing more we can do automatically.
-  if (!sdk.isLoggedIn()) {
-    lastError = 'not logged in inside LINE app; cannot auto-login'
-    console.warn('[LIFF]', lastError)
-    return null
-  }
+  // In the LINE app the user should already be logged in after init.
+  if (!sdk.isLoggedIn()) return null
 
   const [profile, idToken] = await Promise.all([
     sdk.getProfile(),
     Promise.resolve(sdk.getIDToken()),
   ])
   if (!idToken) {
-    lastError = 'getIDToken() returned null; openid scope may be disabled or consent missing'
-    console.error('[LIFF]', lastError)
-    // Try to force a fresh consent that includes the openid scope.
+    // Retry consent in external browsers when the id token is missing.
     if (!inClient) {
       try {
         sdk.logout?.()
@@ -96,19 +76,12 @@ async function connect(): Promise<LiffSession | null> {
     }
     return null
   }
-  console.log('[LIFF] signed in as', profile.userId, 'idToken present')
   return { profile, idToken }
-}
-
-/** Connects to LINE LIFF. Returns null when not configured or not signed in. */
-export function getLastLiffError(): string | null {
-  return lastError
 }
 
 export function connectLiff(): Promise<LiffSession | null> {
   if (pending) return pending
   const promise = connect().catch((error: unknown) => {
-    lastError = error instanceof Error ? error.message : String(error)
     pending = null
     throw error
   })
