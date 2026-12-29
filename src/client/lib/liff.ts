@@ -48,10 +48,11 @@ async function connect(): Promise<LiffSession | null> {
   await sdk.init({ liffId: LIFF_ID, withLoginOnExternalBrowser: true })
   const inClient = typeof sdk.isInClient === 'function' ? sdk.isInClient() : false
 
-  // External browser: trigger LINE login automatically when needed.
+  // External browser: redirect through the LIFF URL so LINE can attach
+  // the login credentials automatically.
   if (!sdk.isLoggedIn()) {
-    if (!inClient) {
-      sdk.login({ scope: 'openid profile' })
+    if (!inClient && LIFF_ID) {
+      window.location.replace(`https://liff.line.me/${LIFF_ID}${window.location.search}`)
     }
     return null
   }
@@ -59,9 +60,8 @@ async function connect(): Promise<LiffSession | null> {
   const profile = await sdk.getProfile()
   const idToken = sdk.getIDToken()
   if (!idToken) {
-    // Ask for consent again in external browsers when the id token is missing.
-    if (!inClient) {
-      sdk.login({ scope: 'openid profile' })
+    if (!inClient && LIFF_ID) {
+      window.location.replace(`https://liff.line.me/${LIFF_ID}${window.location.search}`)
     }
     return null
   }
