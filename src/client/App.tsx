@@ -344,9 +344,19 @@ export function App() {
         if (video.readyState >= 2) resolve()
         else video.onloadedmetadata = () => resolve()
       })
+      const maxDim = 640
+      let width = video.videoWidth || 640
+      let height = video.videoHeight || 480
+      if (width > height && width > maxDim) {
+        height = Math.round((height * maxDim) / width)
+        width = maxDim
+      } else if (height >= width && height > maxDim) {
+        width = Math.round((width * maxDim) / height)
+        height = maxDim
+      }
       const canvas = document.createElement('canvas')
-      canvas.width = video.videoWidth || 640
-      canvas.height = video.videoHeight || 480
+      canvas.width = width
+      canvas.height = height
       const ctx = canvas.getContext('2d')
       if (!ctx) {
         stream.getTracks().forEach((t) => t.stop())

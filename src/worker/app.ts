@@ -370,15 +370,15 @@ export function createApp(authenticate: Authenticate = currentUser) {
       if (!photoFile) return c.json({ error: 'กรุณาถ่าย selfie เพื่อลงเวลา' }, 400)
       if (!photoFile.type.startsWith('image/'))
         return c.json({ error: 'ไฟล์ต้องเป็นรูปภาพ' }, 400)
-      if (photoFile.size > 5 * 1024 * 1024)
-        return c.json({ error: 'ไฟล์ใหญ่เกิน 5MB' }, 400)
+      if (photoFile.size > 6 * 1024 * 1024)
+        return c.json({ error: 'ไฟล์ใหญ่เกิน 6MB' }, 400)
     }
 
     const now = Date.now()
     const id = crypto.randomUUID()
     if (parsed.kind === 'in' && files && photoFile && !parsed.noCamera) {
       photoKey = `${user.id}/${id}.jpg`
-      await files.put(photoKey, photoFile.stream(), {
+      await files.put(photoKey, await photoFile.arrayBuffer(), {
         httpMetadata: { contentType: photoFile.type || 'image/jpeg' },
       })
     }
@@ -417,8 +417,8 @@ export function createApp(authenticate: Authenticate = currentUser) {
     if (!(file instanceof File)) return c.json({ error: 'ไม่พบไฟล์รูป' }, 400)
     if (!file.type.startsWith('image/'))
       return c.json({ error: 'ไฟล์ต้องเป็นรูปภาพ' }, 400)
-    if (file.size > 2 * 1024 * 1024)
-      return c.json({ error: 'ไฟล์ใหญ่เกิน 2MB' }, 400)
+    if (file.size > 6 * 1024 * 1024)
+      return c.json({ error: 'ไฟล์ใหญ่เกิน 6MB' }, 400)
     const latest = await db
       .prepare(
         "SELECT id FROM attendance WHERE owner_sub = ? AND kind = 'in' ORDER BY at DESC LIMIT 1",
@@ -427,7 +427,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
       .first<{ id: string }>()
     if (!latest) return c.json({ error: 'ยังไม่มีเวลาเข้างาน' }, 409)
     const key = `${user.id}/${Date.now()}.jpg`
-    await files.put(key, file.stream(), {
+    await files.put(key, await file.arrayBuffer(), {
       httpMetadata: { contentType: file.type || 'image/jpeg' },
     })
     await db
