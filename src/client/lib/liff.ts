@@ -10,7 +10,7 @@ export type LiffSession = {
 }
 
 type LiffSdk = {
-  init(options: { liffId: string }): Promise<void>
+  init(options: { liffId: string; withLoginOnExternalBrowser?: boolean }): Promise<void>
   isLoggedIn(): boolean
   login(): void
   getProfile(): Promise<LiffProfile>
@@ -46,7 +46,7 @@ let pending: Promise<LiffSession | null> | null = null
 async function connect(): Promise<LiffSession | null> {
   if (!LIFF_ID) return null
   const sdk = await loadSdk()
-  await sdk.init({ liffId: LIFF_ID })
+  await sdk.init({ liffId: LIFF_ID, withLoginOnExternalBrowser: true })
   if (!sdk.isLoggedIn()) {
     console.warn('[LIFF] not logged in; calling login()')
     // Inside the LINE app this is silent; in a normal browser it opens the
