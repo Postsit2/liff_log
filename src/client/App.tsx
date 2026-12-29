@@ -131,6 +131,7 @@ export function App() {
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const [autoPrompt, setAutoPrompt] = useState<PunchKind | null>(null)
   const [autoSuccess, setAutoSuccess] = useState(false)
+  const [loginBusy, setLoginBusy] = useState(false)
   const autoAttempted = useRef(false)
 
   useEffect(() => {
@@ -268,6 +269,24 @@ export function App() {
     [state?.user, token],
   )
 
+  const handleLogin = async () => {
+    setLoginBusy(true)
+    setError(null)
+    try {
+      const liff = await connectLiff()
+      if (liff) {
+        // Reload so the normal boot flow runs with the new session.
+        window.location.reload()
+        return
+      }
+      // If no redirect happened, retry the boot flow.
+      window.location.reload()
+    } catch (caught) {
+      setError(messageOf(caught))
+      setLoginBusy(false)
+    }
+  }
+
   useEffect(() => {
     if (autoAttempted.current) return
     if (!state?.user) return
@@ -358,10 +377,23 @@ export function App() {
               </p>
             )}
             {mode === 'line' && (
-              <p className="mx-auto mt-3 max-w-[420px] text-[11px] leading-[1.7] text-slate-400">
-                ถ้าล็อกอินแล้วขึ้น 401 ให้ตรวจสอบว่า LIFF app เปิด scope "openid, profile"
-                ใน LINE Console → LIFF → app → Scope
-              </p>
+              <>
+                <p className="mx-auto mt-3 max-w-[420px] text-[11px] leading-[1.7] text-slate-400">
+                  ถ้าล็อกอินแล้วขึ้น 401 ให้ตรวจสอบว่า LIFF app เปิด scope "openid, profile"
+                  ใน LINE Console → LIFF → app → Scope
+                </p>
+                <button
+                  type="button"
+                  onClick={handleLogin}
+                  disabled={loginBusy}
+                  className="mt-5 inline-flex items-center justify-center gap-2 rounded-2xl bg-[#06C755] px-5 py-3 text-[14px] font-bold text-white shadow-[0_12px_30px_-18px_rgba(6,199,85,0.7)] transition hover:bg-[#05A34A] disabled:opacity-60"
+                >
+                  {loginBusy ? (
+                    <Loader2 className="size-4 animate-spin" />
+                  ) : null}
+                  เข้าสู่ระบบด้วย LINE
+                </button>
+              </>
             )}
             {import.meta.env.VITE_LIFF_ID && (
               <a
