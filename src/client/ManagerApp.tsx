@@ -227,7 +227,7 @@ function MemberRow({
         <p className="mt-0.5 truncate text-[9.5px] font-medium text-slate-400 select-all">
           {member.id}
         </p>
-        {canManage && (
+        {canManage ? (
         <div className="mt-1 flex items-center gap-1.5">
           <input
             type="text"
@@ -245,6 +245,12 @@ function MemberRow({
             {busyNickname ? '...' : 'บันทึก'}
           </button>
         </div>
+        ) : (
+        member.nickname && (
+        <p className="mt-1 text-[10px] font-semibold text-slate-500">
+          ชื่อเล่น: {member.nickname}
+        </p>
+        )
         )}
         <div className="mt-1 flex items-center gap-1.5">
           {canManage ? (
