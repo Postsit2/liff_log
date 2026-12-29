@@ -12,9 +12,6 @@ export type LiffSession = {
 type LiffSdk = {
   init(options: { liffId: string; withLoginOnExternalBrowser?: boolean }): Promise<void>
   isInClient?(): boolean
-  isLoggedIn(): boolean
-  login(options?: { scope?: string; redirectUri?: string }): void
-  logout?(): void
   getProfile(): Promise<LiffProfile>
   getIDToken(): string | null
 }
@@ -46,25 +43,18 @@ async function connect(): Promise<LiffSession | null> {
   if (!LIFF_ID) return null
   const sdk = await loadSdk()
   await sdk.init({ liffId: LIFF_ID, withLoginOnExternalBrowser: true })
-  const inClient = typeof sdk.isInClient === 'function' ? sdk.isInClient() : false
+  const inClient = sdk.isInClient?.() ?? false
+  const idToken = sdk.getIDToken()
 
-  // External browser: redirect through the LIFF URL so LINE can attach
+  // In an external browser, redirect through the LIFF URL so LINE can attach
   // the login credentials automatically.
-  if (!sdk.isLoggedIn()) {
-    if (!inClient && LIFF_ID) {
-      window.location.replace(`https://liff.line.me/${LIFF_ID}${window.location.search}`)
-    }
+  if (!idToken && !inClient && LIFF_ID) {
+    window.location.replace(`https://liff.line.me/${LIFF_ID}${window.location.search}`)
     return null
   }
+  if (!idToken) return null
 
   const profile = await sdk.getProfile()
-  const idToken = sdk.getIDToken()
-  if (!idToken) {
-    if (!inClient && LIFF_ID) {
-      window.location.replace(`https://liff.line.me/${LIFF_ID}${window.location.search}`)
-    }
-    return null
-  }
   return { profile, idToken }
 }
 
