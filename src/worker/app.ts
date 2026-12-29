@@ -589,12 +589,62 @@ export function createApp(authenticate: Authenticate = currentUser) {
     }
   }
 
-  app.get('/api/attendance', async (c) => c.json(await loadState(c)))
+  app.get('/api/attendance', async (c) => {
+    const rid = crypto.randomUUID()
+    const start = Date.now()
+    const user = c.get('user')
+    console.log(
+      JSON.stringify({
+        level: 'info',
+        event: 'attendance.get.start',
+        rid,
+        userId: user?.id ?? null,
+      }),
+    )
+    try {
+      const result = await loadState(c)
+      console.log(
+        JSON.stringify({
+          level: 'info',
+          event: 'attendance.get.ok',
+          rid,
+          userId: user?.id ?? null,
+          ms: Date.now() - start,
+        }),
+      )
+      return c.json(result)
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          level: 'error',
+          event: 'attendance.get.fail',
+          rid,
+          userId: user?.id ?? null,
+          ms: Date.now() - start,
+          error:
+            error instanceof Error
+              ? { name: error.name, message: error.message, stack: error.stack }
+              : String(error),
+        }),
+      )
+      throw error
+    }
+  })
 
   app.post('/api/attendance', async (c) => {
+    const rid = crypto.randomUUID()
+    const start = Date.now()
     const user = c.get('user')
     const db = c.get('db')
-
+    console.log(
+      JSON.stringify({
+        level: 'info',
+        event: 'attendance.post.start',
+        rid,
+        userId: user?.id ?? null,
+      }),
+    )
+    try {
     const contentType = c.req.header('content-type') || ''
     let body: unknown = null
     let photoFile: File | null = null
@@ -697,7 +747,33 @@ export function createApp(authenticate: Authenticate = currentUser) {
     await upsertEmployee(db, user.id, user.name, user.picture)
     await insertAudit(db, user.id, `punch_${parsed.kind}`, photoKey)
 
-    return c.json(await loadState(c), 201)
+      console.log(
+        JSON.stringify({
+          level: 'info',
+          event: 'attendance.post.ok',
+          rid,
+          userId: user?.id ?? null,
+          kind: parsed.kind,
+          ms: Date.now() - start,
+        }),
+      )
+      return c.json(await loadState(c), 201)
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          level: 'error',
+          event: 'attendance.post.fail',
+          rid,
+          userId: user?.id ?? null,
+          ms: Date.now() - start,
+          error:
+            error instanceof Error
+              ? { name: error.name, message: error.message, stack: error.stack }
+              : String(error),
+        }),
+      )
+      throw error
+    }
   })
 
   /* ------------------------- leave requests (employee) ---------------------- */
@@ -1287,8 +1363,19 @@ export function createApp(authenticate: Authenticate = currentUser) {
       ? c.json({ error: 'Endpoint not found.' }, 404)
       : c.env.ASSETS.fetch(c.req.raw),
   )
-  app.onError((err) => {
-    console.error('UNHANDLED', err)
+  app.onError((err, c) => {
+    console.error(
+      JSON.stringify({
+        level: 'error',
+        event: 'app.unhandled',
+        path: c.req.path,
+        method: c.req.method,
+        error:
+          err instanceof Error
+            ? { name: err.name, message: err.message, stack: err.stack }
+            : String(err),
+      }),
+    )
     return Response.json(
       { error: 'เกิดข้อผิดพลาดในระบบ กรุณาลองอีกครั้ง' },
       { status: 500, headers: { 'Cache-Control': 'private, no-store' } },

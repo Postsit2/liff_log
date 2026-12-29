@@ -55,6 +55,12 @@ export type Session = {
   canManage: boolean
   /** True when the current user may open the team attendance view. */
   canViewTeam: boolean
+  debug?: {
+    managerIdsCount: number
+    isInManagerList: boolean
+    dbShift: string | null
+    ownerFallback?: boolean
+  }
 }
 
 /* -------------------------------------------------------------------------- */

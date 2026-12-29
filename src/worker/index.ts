@@ -11,7 +11,19 @@ export default {
   ): Promise<Response> {
     try {
       return await app.fetch(request, env, ctx)
-    } catch {
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          level: 'error',
+          event: 'worker.fetch.unhandled',
+          url: request.url,
+          method: request.method,
+          error:
+            error instanceof Error
+              ? { name: error.name, message: error.message, stack: error.stack }
+              : String(error),
+        }),
+      )
       return Response.json(
         { error: 'ระบบไม่พร้อมใช้งาน กรุณาลองอีกครั้ง' },
         { status: 503, headers: { 'Cache-Control': 'private, no-store' } },
