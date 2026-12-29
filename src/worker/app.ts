@@ -227,7 +227,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
   app.use(
     '/api/*',
     bodyLimit({
-      maxSize: 4 * 1024,
+      maxSize: 6 * 1024 * 1024,
       onError: (c) => c.json({ error: 'Request is too large.' }, 413),
     }),
   )

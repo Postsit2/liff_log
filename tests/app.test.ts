@@ -139,7 +139,7 @@ test('rejects foreign origins, malformed input and oversized bodies', async () =
     expect((await call('/api/attendance', 'carol', 'POST', body)).status).toBe(400)
   }
   expect(
-    (await call('/api/attendance', 'carol', 'POST', { kind: 'in', note: 'x'.repeat(9000) }))
+    (await call('/api/attendance', 'carol', 'POST', { kind: 'in', note: 'x'.repeat(7_000_000) }))
       .status,
   ).toBe(413)
 })

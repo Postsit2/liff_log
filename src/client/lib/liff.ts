@@ -70,9 +70,15 @@ async function connect(): Promise<LiffSession | null> {
 
 /** Connects to LINE LIFF. Returns null when not configured or not signed in. */
 export function connectLiff(): Promise<LiffSession | null> {
-  pending ??= connect().catch((error: unknown) => {
+  if (pending) return pending
+  const promise = connect().catch((error: unknown) => {
     pending = null
     throw error
   })
-  return pending
+  // Allow another attempt when login did not complete.
+  promise.then((result) => {
+    if (!result) pending = null
+  })
+  pending = promise
+  return promise
 }
