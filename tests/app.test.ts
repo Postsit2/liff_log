@@ -19,7 +19,10 @@ const runtime = new Miniflare({
             },
           },
         },
-        env: { DB: { type: 'd1', name: 'attendance-test' } },
+        env: {
+          DB: { type: 'd1', name: 'attendance-test' },
+          FILES: { type: 'r2', name: 'files-test' },
+        },
       },
     },
   ],
@@ -28,8 +31,10 @@ const runtime = new Miniflare({
 let env: Env
 beforeAll(async () => {
   const db = await runtime.getD1Database('DB')
+  const files = await runtime.getR2Bucket('FILES')
   env = {
     DB: db as unknown as D1Database,
+    FILES: files as unknown as R2Bucket,
     ASSETS: {
       fetch: async () => new Response('public page'),
     } as unknown as Fetcher,
@@ -97,7 +102,7 @@ test('unauthenticated data routes refuse access and public assets remain public'
 })
 
 test('check-in and check-out work once per session and are isolated by owner', async () => {
-  const started = await call('/api/attendance', 'alice', 'POST', { kind: 'in' })
+  const started = await call('/api/attendance', 'alice', 'POST', { kind: 'in', noCamera: true })
   expect(started.status).toBe(201)
   const open = (await started.json()) as State
   expect(open.today.records).toHaveLength(1)
@@ -105,7 +110,7 @@ test('check-in and check-out work once per session and are isolated by owner', a
   expect(open.today.openSince).not.toBeNull()
 
   expect(
-    (await call('/api/attendance', 'alice', 'POST', { kind: 'in' })).status,
+    (await call('/api/attendance', 'alice', 'POST', { kind: 'in', noCamera: true })).status,
   ).toBe(409)
   expect(
     (await call('/api/attendance', 'bob', 'POST', { kind: 'out' })).status,
@@ -126,7 +131,7 @@ test('check-in and check-out work once per session and are isolated by owner', a
 test('rejects foreign origins, malformed input and oversized bodies', async () => {
   expect(
     (
-      await call('/api/attendance', 'alice', 'POST', { kind: 'in' }, 'https://foreign.example')
+      await call('/api/attendance', 'alice', 'POST', { kind: 'in', noCamera: true }, 'https://foreign.example')
     ).status,
   ).toBe(403)
   for (const body of [
@@ -330,4 +335,49 @@ test('missing database reports setup and preview identity never activates on hos
   expect(
     await currentUser(new Request('http://localhost:5000/'), {} as Env),
   ).toMatchObject({ id: 'local-preview' })
+})
+
+test('check-in uploads a large photo to R2', async () => {
+  const large = new Uint8Array(3 * 1024 * 1024)
+  const form = new FormData()
+  form.append('kind', 'in')
+  form.append('lat', '0')
+  form.append('lon', '0')
+  form.append('file', new File([large], 'large.jpg', { type: 'image/jpeg' }))
+  const response = await app.request(
+    'https://app.example.test/api/attendance',
+    { method: 'POST', headers: { 'test-user': 'dave' }, body: form },
+    env,
+  )
+  expect(response.status).toBe(201)
+  const state = (await response.json()) as State
+  expect(state.today.records).toHaveLength(1)
+  expect(state.today.records[0]).toMatchObject({ kind: 'in' })
+  expect(typeof (state.today.records[0] as { photoKey?: string }).photoKey).toBe('string')
+})
+
+test('selfie upload accepts a file larger than 2MB', async () => {
+  const started = await app.request(
+    'https://app.example.test/api/attendance',
+    {
+      method: 'POST',
+      headers: { 'test-user': 'eve', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'in', noCamera: true }),
+    },
+    env,
+  )
+  expect(started.status).toBe(201)
+
+  const large = new Uint8Array(3 * 1024 * 1024)
+  const form = new FormData()
+  form.append('file', new File([large], 'large.jpg', { type: 'image/jpeg' }))
+  const response = await app.request(
+    'https://app.example.test/api/attendance/selfie',
+    { method: 'POST', headers: { 'test-user': 'eve' }, body: form },
+    env,
+  )
+  expect(response.status).toBe(200)
+  const result = (await response.json()) as { ok: boolean; key: string }
+  expect(result.ok).toBe(true)
+  expect(typeof result.key).toBe('string')
 })
