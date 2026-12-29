@@ -236,9 +236,6 @@ export function isWanPhra(dayKey: string): boolean {
   const jd = gregorianToJulianDay(y, mo, d)
   const cs = csDateFromJulianDay(jd)
   const lunarDay = cs.day
-  if (lunarDay === 8 || lunarDay === 15 || lunarDay === 23) return true
-  // last day of month
-  const next = csDateFromJulianDay(jd + 1)
-  const isLastDay = next.monthRaw !== cs.monthRaw || next.day === 1
-  return isLastDay && (lunarDay === 29 || lunarDay === 30)
+  // Only the full-moon day (15 ค่ำ) is treated as a Buddhist holy day.
+  return lunarDay === 15
 }
