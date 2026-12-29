@@ -381,3 +381,106 @@ test('selfie upload accepts a file larger than 2MB', async () => {
   expect(result.ok).toBe(true)
   expect(typeof result.key).toBe('string')
 })
+
+test('managers can edit holidays and shift configs with validation', async () => {
+  const bossEnv = { ...env, MANAGER_LINE_IDS: 'boss, alice' }
+  const asBoss = (path: string, method = 'GET', body?: unknown) =>
+    app.request(
+      `https://app.example.test${path}`,
+      {
+        method,
+        headers: { 'test-user': 'boss', 'Content-Type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      },
+      bossEnv,
+    )
+
+  await asBoss('/api/team/holiday', 'POST', { day: '2026-12-25', note: 'old note' })
+
+  for (const body of [
+    { oldDay: '25-12-2026', newDay: '2026-12-26' },
+    { oldDay: '2026-12-25', newDay: '2026-13-26' },
+    { oldDay: '2026-12-25' },
+    {},
+    null,
+  ]) {
+    expect((await asBoss('/api/team/holiday', 'PUT', body)).status).toBe(400)
+  }
+
+  expect(
+    (
+      await asBoss('/api/team/holiday', 'PUT', {
+        oldDay: '2026-12-25',
+        newDay: '2026-12-26',
+        note: 'new note',
+      })
+    ).status,
+  ).toBe(200)
+
+  const holidays = (await (await asBoss('/api/team/holidays?month=2026-12')).json()) as {
+    holidays: { day: string; note: string | null }[]
+  }
+  expect(holidays.holidays.some((holiday) => holiday.day === '2026-12-26')).toBe(true)
+  expect(holidays.holidays.some((holiday) => holiday.day === '2026-12-25')).toBe(false)
+  expect(
+    holidays.holidays.find((holiday) => holiday.day === '2026-12-26')?.note,
+  ).toBe('new note')
+
+  await asBoss('/api/team/holiday/2026-12-26', 'DELETE')
+
+  const shiftsResponse = await asBoss('/api/team/shifts')
+  expect(shiftsResponse.status).toBe(200)
+  const shifts = (await shiftsResponse.json()) as {
+    shifts: { key: string; start: string; late: number; forcedOut: string | null; offOnHoly: boolean }[]
+  }
+  expect(shifts.shifts).toHaveLength(5)
+  expect(shifts.shifts.find((shift) => shift.key === 'cleaner')).toBeDefined()
+
+  for (const body of [
+    {},
+    { shifts: 'no' },
+    { shifts: [{ key: 'unknown', start: '10:00', late: 10, forcedOut: null, offOnHoly: true }] },
+    { shifts: [{ key: 'cleaner', start: '9:00', late: 10, forcedOut: null, offOnHoly: true }] },
+    { shifts: [{ key: 'cleaner', start: '10:00', late: -1, forcedOut: null, offOnHoly: true }] },
+    { shifts: [{ key: 'cleaner', start: '10:00', late: 10, forcedOut: 'bad', offOnHoly: true }] },
+    { shifts: [{ key: 'cleaner', start: '10:00', late: 10, forcedOut: null, offOnHoly: 'yes' }] },
+  ]) {
+    expect((await asBoss('/api/team/shifts', 'PUT', body)).status).toBe(400)
+  }
+
+  expect(
+    (
+      await asBoss('/api/team/shifts', 'PUT', {
+        shifts: [
+          { key: 'cleaner', start: '11:11', late: 15, forcedOut: '17:30', offOnHoly: false },
+        ],
+      })
+    ).status,
+  ).toBe(200)
+
+  const updatedShifts = (await (await asBoss('/api/team/shifts')).json()) as typeof shifts
+  const cleaner = updatedShifts.shifts.find((shift) => shift.key === 'cleaner')!
+  expect(cleaner.start).toBe('11:11')
+  expect(cleaner.late).toBe(15)
+  expect(cleaner.forcedOut).toBe('17:30')
+  expect(cleaner.offOnHoly).toBe(false)
+
+  expect(
+    (
+      await app.request(
+        'https://app.example.test/api/team/holidays',
+        { headers: { 'test-user': 'alice' } },
+        env,
+      )
+    ).status,
+  ).toBe(403)
+  expect(
+    (
+      await app.request(
+        'https://app.example.test/api/team/shifts',
+        { method: 'PUT', headers: { 'test-user': 'alice', 'Content-Type': 'application/json' }, body: JSON.stringify({ shifts: [] }) },
+        env,
+      )
+    ).status,
+  ).toBe(403)
+})
