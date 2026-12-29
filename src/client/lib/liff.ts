@@ -11,8 +11,10 @@ export type LiffSession = {
 
 type LiffSdk = {
   init(options: { liffId: string; withLoginOnExternalBrowser?: boolean }): Promise<void>
+  isInClient?(): boolean
   isLoggedIn(): boolean
-  login(): void
+  login(options?: { scope?: string; redirectUri?: string }): void
+  logout?(): void
   getProfile(): Promise<LiffProfile>
   getIDToken(): string | null
 }
@@ -47,13 +49,22 @@ async function connect(): Promise<LiffSession | null> {
   if (!LIFF_ID) return null
   const sdk = await loadSdk()
   await sdk.init({ liffId: LIFF_ID, withLoginOnExternalBrowser: true })
-  if (!sdk.isLoggedIn()) {
-    console.warn('[LIFF] not logged in; calling login()')
-    // Inside the LINE app this is silent; in a normal browser it opens the
-    // LINE login page and returns to this URL afterwards.
-    sdk.login()
+  const inClient = typeof sdk.isInClient === 'function' ? sdk.isInClient() : false
+
+  // External browser: make sure we redirect to LINE login when needed.
+  if (!inClient && !sdk.isLoggedIn()) {
+    console.warn('[LIFF] not logged in in external browser; calling login()')
+    sdk.login({ scope: 'openid profile' })
     return null
   }
+
+  // In the LINE app the user should already be logged in after init. If not,
+  // there is nothing more we can do automatically.
+  if (!sdk.isLoggedIn()) {
+    console.warn('[LIFF] not logged in (in client); cannot auto-login')
+    return null
+  }
+
   const [profile, idToken] = await Promise.all([
     sdk.getProfile(),
     Promise.resolve(sdk.getIDToken()),
@@ -62,6 +73,15 @@ async function connect(): Promise<LiffSession | null> {
     console.error(
       '[LIFF] getIDToken() returned null. Add the "openid" scope to the LIFF app in LINE Console.',
     )
+    // Try to force a fresh consent that includes the openid scope.
+    if (!inClient) {
+      try {
+        sdk.logout?.()
+      } catch {
+        // ignore
+      }
+      sdk.login({ scope: 'openid profile' })
+    }
     return null
   }
   console.log('[LIFF] signed in as', profile.userId, 'idToken present')
