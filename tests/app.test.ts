@@ -288,7 +288,7 @@ test('reports late, absent and leave statuses and saves the work start time', as
   const weekendReport = (await (
     await asBoss(`/api/team?date=${pastSaturday}&month=${month}`)
   ).json()) as typeof report
-  expect(weekendReport.members.find((member) => member.id === 'alice')!.status).toBe('off')
+  expect(weekendReport.members.find((member) => member.id === 'alice')!.status).toBe('absent')
 
   for (const workStart of ['25:00', '9:00', '', 9]) {
     expect(

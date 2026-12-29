@@ -365,7 +365,6 @@ export async function seedPreviewTeam(
     const dayStart = start - back * 24 * 60 * minute
     const dayKey = dayKeyOf(dayStart + 12 * 60 * minute)
     const weekday = new Date(dayStart + 12 * 60 * minute).getUTCDay()
-    if (weekday === 0 || weekday === 6) continue
 
     DEMO_TEAM.forEach((member, index) => {
       // One absence per member keeps the report realistic.

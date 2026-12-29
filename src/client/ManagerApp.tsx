@@ -154,6 +154,7 @@ function MemberRow({
   busyShift,
   busyNickname,
   busyDeleteId,
+  canManage,
   onToggleLeave,
   onShiftChange,
   onNicknameChange,
@@ -166,6 +167,7 @@ function MemberRow({
   busyShift: boolean
   busyNickname: boolean
   busyDeleteId: string | null
+  canManage: boolean
   onToggleLeave: (member: TeamMember) => void
   onShiftChange: (member: TeamMember, shift: string) => void
   onNicknameChange: (member: TeamMember, nickname: string) => void
@@ -178,7 +180,7 @@ function MemberRow({
     : 0
   const working = Boolean(member.day.openSince)
   const isEmpty = member.day.records.length === 0
-  const clickable = isEmpty && ['absent', 'pending', 'leave'].includes(member.status)
+  const clickable = canManage && isEmpty && ['absent', 'pending', 'leave'].includes(member.status)
 
   const pill = (
     <StatusPill
@@ -225,6 +227,7 @@ function MemberRow({
         <p className="mt-0.5 truncate text-[9.5px] font-medium text-slate-400 select-all">
           {member.id}
         </p>
+        {canManage && (
         <div className="mt-1 flex items-center gap-1.5">
           <input
             type="text"
@@ -242,7 +245,9 @@ function MemberRow({
             {busyNickname ? '...' : 'บันทึก'}
           </button>
         </div>
+        )}
         <div className="mt-1 flex items-center gap-1.5">
+          {canManage && (
           <select
             value={member.shift ?? 'standard'}
             disabled={busyShift}
@@ -255,6 +260,7 @@ function MemberRow({
               </option>
             ))}
           </select>
+          )}
           {busyShift && <Loader2 className="size-3 animate-spin text-slate-400" />}
           {shiftTimeRange(member.shift, workStart) && (
             <span className="text-[9px] font-semibold text-slate-400 tabular-nums">
@@ -317,6 +323,7 @@ function MemberRow({
                   </a>
                 )}
               </span>
+              {canManage && (
               <button
                 type="button"
                 onClick={() => onDeleteRecord(record.id)}
@@ -325,6 +332,7 @@ function MemberRow({
               >
                 {busyDeleteId === record.id ? '…' : 'ลบ'}
               </button>
+              )}
             </li>
           ))}
         </ul>
@@ -672,36 +680,38 @@ export function ManagerApp() {
   }, [])
 
   const load = useCallback(async () => {
-    if (!session?.user || !session.canManage) return
+    if (!session?.user || !session.canViewTeam) return
     setLoading(true)
     setError(null)
     try {
       const next = await getTeamReport(token, date, month)
       setReport(next)
       setWorkStart(next.workStart)
-      void acknowledgeNewEmployees(token).catch(() => {})
-      setOfficeLat(next.office.lat === null ? '' : String(next.office.lat))
-      setOfficeLon(next.office.lon === null ? '' : String(next.office.lon))
-      setOfficeRadius(next.office.radius === null ? '100' : String(next.office.radius))
-      try {
-        setAudit(await getAuditLog(token))
-      } catch {
-        // ignore
-      }
-      try {
-        setHolidays(await getHolidays(token, month))
-      } catch {
-        // ignore
-      }
-      try {
-        setShiftConfigs(await getShiftConfigs(token))
-      } catch {
-        // ignore
-      }
-      try {
-        setLeaveRequests(await getLeaveRequests(token))
-      } catch {
-        // ignore
+      if (session.canManage) {
+        void acknowledgeNewEmployees(token).catch(() => {})
+        setOfficeLat(next.office.lat === null ? '' : String(next.office.lat))
+        setOfficeLon(next.office.lon === null ? '' : String(next.office.lon))
+        setOfficeRadius(next.office.radius === null ? '100' : String(next.office.radius))
+        try {
+          setAudit(await getAuditLog(token))
+        } catch {
+          // ignore
+        }
+        try {
+          setHolidays(await getHolidays(token, month))
+        } catch {
+          // ignore
+        }
+        try {
+          setShiftConfigs(await getShiftConfigs(token))
+        } catch {
+          // ignore
+        }
+        try {
+          setLeaveRequests(await getLeaveRequests(token))
+        } catch {
+          // ignore
+        }
       }
     } catch (caught) {
       setError(messageOf(caught))
@@ -882,7 +892,7 @@ export function ManagerApp() {
               เปิดหน้านี้จากแอป LINE เพื่อยืนยันตัวตนก่อนดูข้อมูลทีม
             </p>
           </section>
-        ) : !session.canManage ? (
+        ) : !session.canViewTeam ? (
           <section className="mt-6 rounded-[26px] border border-white bg-white/90 px-6 py-10 text-center shadow-[0_26px_60px_-48px_rgba(15,23,42,0.4)]">
             <AlertCircle className="mx-auto size-7 text-amber-400" />
             <p className="mt-3 text-[14px] font-extrabold text-slate-800">
@@ -963,6 +973,7 @@ export function ManagerApp() {
                 </p>
               </div>
 
+              {session?.canManage && (
               <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-4">
                 <label className="flex flex-col gap-1">
                   <span className="text-[10.5px] font-bold text-slate-400">พิกัดออฟฟิศ (lat)</span>
@@ -1024,6 +1035,7 @@ export function ManagerApp() {
                   </button>
                 </div>
               </div>
+              )}
             </section>
 
             <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -1102,6 +1114,7 @@ export function ManagerApp() {
                       busyShift={busyShiftId === member.id}
                       busyNickname={busyNicknameId === member.id}
                       busyDeleteId={busyDeleteId}
+                      canManage={Boolean(session?.canManage)}
                       onToggleLeave={toggleLeave}
                       onShiftChange={changeShift}
                       onNicknameChange={changeNickname}
@@ -1275,6 +1288,7 @@ export function ManagerApp() {
 
             <AnomalySection report={report} />
 
+            {session?.canManage && (
             <div className="mt-3 flex flex-wrap gap-2">
               <button
                 type="button"
@@ -1297,6 +1311,7 @@ export function ManagerApp() {
                 สรุปรายเดือน
               </button>
             </div>
+            )}
 
             <p className="mt-3 text-center text-[10.5px] font-medium leading-relaxed text-slate-400">
               นับว่ามาสายเมื่อลงเวลาเข้างานหลัง {workStart} น. · คลิกที่สถานะ “ขาด” หรือ
@@ -1305,7 +1320,7 @@ export function ManagerApp() {
               ชั่วโมงรวมคิดเฉพาะรอบที่ลงเวลาออกงานแล้ว · รอบที่ยังทำงานอยู่แสดงแบบเรียลไทม์
             </p>
 
-            {audit.length > 0 && (
+            {session?.canManage && audit.length > 0 && (
               <section className="mt-4 rounded-[26px] border border-white bg-white/90 p-4 shadow-[0_20px_50px_-44px_rgba(15,23,42,0.4)]">
                 <h2 className="text-[13px] font-extrabold text-slate-800">บันทึกกิจกรรมล่าสุด</h2>
                 <ul className="mt-2 space-y-1.5">

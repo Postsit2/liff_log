@@ -700,20 +700,23 @@ export function App() {
               )}
             </section>
 
-            {session?.canManage && (
+            {(session?.canViewTeam || session?.canManage) && (
               <div className="flex gap-2">
-                <a
-                  href="/manager"
-                  className="relative flex h-11 flex-1 items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white/80 text-[12.5px] font-bold text-slate-600 transition hover:bg-white hover:text-slate-900"
-                >
-                  <Users className="size-4" />
-                  ดูเวลาทั้งทีม
+                {session?.canViewTeam && (
+                  <a
+                    href="/manager"
+                className="relative flex h-11 flex-1 items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white/80 text-[12.5px] font-bold text-slate-600 transition hover:bg-white hover:text-slate-900"
+              >
+                <Users className="size-4" />
+                ดูเวลาทั้งทีม
                 {newEmployeeCount > 0 && (
                   <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-extrabold text-white">
                     {newEmployeeCount}
                   </span>
                 )}
               </a>
+            )}
+            {session?.canManage && (
               <a
                 href="/dashboard"
                 className="flex h-11 flex-1 items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white/80 text-[12.5px] font-bold text-slate-600 transition hover:bg-white hover:text-slate-900"
@@ -721,7 +724,8 @@ export function App() {
                 <CalendarDays className="size-4" />
                 แดชบอร์ด
               </a>
-            </div>
+                )}
+              </div>
             )}
 
             <p className="pb-2 text-center text-[10.5px] font-medium leading-relaxed text-slate-400">

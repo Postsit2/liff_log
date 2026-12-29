@@ -144,11 +144,26 @@ async function isManagerOrOwner(
   return row?.shift === 'owner'
 }
 
+async function canViewTeam(
+  request: Request,
+  user: AttendanceUser,
+  env: Env,
+  db?: D1Database | null,
+): Promise<boolean> {
+  if (await isManagerOrOwner(request, user, env, db)) return true
+  if (!db) return false
+  const row = await db
+    .prepare('SELECT shift FROM employees WHERE owner_sub = ?')
+    .bind(user.id)
+    .first<{ shift: string | null }>()
+  return row?.shift === 'manager'
+}
+
 /** Requires a signed-in user, a database, and the manager role. */
 async function guard(
   c: Context<AppContext>,
   authenticate: Authenticate,
-  needManager: boolean,
+  level: 'auth' | 'team' | 'admin' = 'auth',
 ): Promise<Response | null> {
   const user = await authenticate(c.req.raw, c.env)
   if (!user) return c.json({ error: 'ต้องเข้าสู่ระบบด้วย LINE ก่อนใช้งาน' }, 401)
@@ -160,7 +175,9 @@ async function guard(
   }
   if (!c.env.DB) return c.json({ error: 'ระบบยังไม่ได้ตั้งค่าฐานข้อมูล' }, 503)
   await ensureSchema(c.env.DB)
-  if (needManager && !(await isManagerOrOwner(c.req.raw, user, c.env, c.env.DB)))
+  if (level === 'team' && !(await canViewTeam(c.req.raw, user, c.env, c.env.DB)))
+    return c.json({ error: 'หน้านี้สำหรับหัวหน้าทีมเท่านั้น' }, 403)
+  if (level === 'admin' && !(await isManagerOrOwner(c.req.raw, user, c.env, c.env.DB)))
     return c.json({ error: 'หน้านี้สำหรับหัวหน้าทีมเท่านั้น' }, 403)
   c.set('user', user)
   c.set('db', c.env.DB)
@@ -187,7 +204,6 @@ function statusOf(
       : 'on-time'
   }
   if (options.onLeave) return 'leave'
-  if (options.weekday === 0 || options.weekday === 6) return 'off'
   if (options.hasSchedule && options.offOnHoly && options.isHoliday) return 'off'
   if (!options.hasSchedule) {
     if (options.compareToToday >= 0) return 'pending'
@@ -488,33 +504,38 @@ export function createApp(authenticate: Authenticate = currentUser) {
   app.get('/api/session', async (c) => {
     const user = await authenticate(c.req.raw, c.env)
     let manage = false
+    let viewTeam = false
     if (user && c.env.DB) {
       try {
         await ensureSchema(c.env.DB)
         manage = await isManagerOrOwner(c.req.raw, user, c.env, c.env.DB)
+        viewTeam = await canViewTeam(c.req.raw, user, c.env, c.env.DB)
       } catch {
         manage = false
+        viewTeam = false
       }
     } else if (user) {
       manage = identityMode(c.req.raw, c.env) === 'preview'
+      viewTeam = manage
     }
     return c.json({
       user,
       mode: identityMode(c.req.raw, c.env),
       database: Boolean(c.env.DB),
       canManage: manage,
+      canViewTeam: viewTeam,
     })
   })
 
   /* ------------------------------- own records ------------------------------ */
 
   app.use('/api/attendance', async (c, next) => {
-    const denied = await guard(c, authenticate, false)
+    const denied = await guard(c, authenticate, 'auth')
     if (denied) return denied
     await next()
   })
   app.use('/api/attendance/*', async (c, next) => {
-    const denied = await guard(c, authenticate, false)
+    const denied = await guard(c, authenticate, 'auth')
     if (denied) return denied
     await next()
   })
@@ -705,7 +726,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
   })
 
   app.get('/api/attendance/leave-requests', async (c) => {
-    const denied = await guard(c, authenticate, false)
+    const denied = await guard(c, authenticate, 'auth')
     if (denied) return denied
     const user = c.get('user')
     const db = c.get('db')
@@ -728,7 +749,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
   })
 
   app.post('/api/attendance/leave-request', async (c) => {
-    const denied = await guard(c, authenticate, false)
+    const denied = await guard(c, authenticate, 'auth')
     if (denied) return denied
     const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null
     if (!body || typeof body.day !== 'string' || !isDayKey(body.day))
@@ -750,15 +771,21 @@ export function createApp(authenticate: Authenticate = currentUser) {
 
   /* ------------------------------- team report ------------------------------ */
 
-  const teamGuard: MiddlewareHandler<AppContext> = async (c, next) => {
-    const denied = await guard(c, authenticate, true)
+  const teamViewGuard: MiddlewareHandler<AppContext> = async (c, next) => {
+    const denied = await guard(c, authenticate, 'team')
     if (denied) return denied
     if (identityMode(c.req.raw, c.env) === 'preview')
       await seedPreviewTeam(c.get('db'), Date.now())
     await next()
   }
-  app.use('/api/team', teamGuard)
-  app.use('/api/team/*', teamGuard)
+  const teamAdminGuard: MiddlewareHandler<AppContext> = async (c, next) => {
+    const denied = await guard(c, authenticate, 'admin')
+    if (denied) return denied
+    if (identityMode(c.req.raw, c.env) === 'preview')
+      await seedPreviewTeam(c.get('db'), Date.now())
+    await next()
+  }
+  app.use('/api/team/*', teamAdminGuard)
 
 
   const buildReport = async (c: Context<AppContext>, date: string, month: string) =>
@@ -784,7 +811,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
     return c.json({ ok: true })
   })
 
-  app.get('/api/team', async (c) => {
+  app.get('/api/team', teamViewGuard, async (c) => {
     const range = readRange(c)
     if (!range) return c.json({ error: 'รูปแบบวันที่หรือเดือนไม่ถูกต้อง' }, 400)
     return c.json(await buildReport(c, range.date, range.month))
@@ -957,7 +984,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
   /* ------------------------------ shift times (manager) --------------------- */
 
   app.get('/api/team/shifts', async (c) => {
-    const denied = await guard(c, authenticate, true)
+    const denied = await guard(c, authenticate, 'admin')
     if (denied) return denied
     const db = c.get('db')
     const raw = await getSetting(db, 'shift_configs')
@@ -996,7 +1023,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
   })
 
   app.put('/api/team/shifts', async (c) => {
-    const denied = await guard(c, authenticate, true)
+    const denied = await guard(c, authenticate, 'admin')
     if (denied) return denied
     const body: unknown = await c.req.json().catch(() => null)
     if (!body || typeof body !== 'object' || Array.isArray(body))
@@ -1031,7 +1058,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
   /* ------------------------ leave requests (manager) ------------------------ */
 
   app.get('/api/team/leave-requests', async (c) => {
-    const denied = await guard(c, authenticate, true)
+    const denied = await guard(c, authenticate, 'admin')
     if (denied) return denied
     const db = c.get('db')
     const result = await db
@@ -1058,7 +1085,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
   })
 
   app.post('/api/team/leave-request/decide', async (c) => {
-    const denied = await guard(c, authenticate, true)
+    const denied = await guard(c, authenticate, 'admin')
     if (denied) return denied
     const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null
     if (
@@ -1100,7 +1127,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
   /* ------------------------------ holidays --------------------------------- */
 
   app.get('/api/team/holidays', async (c) => {
-    const denied = await guard(c, authenticate, true)
+    const denied = await guard(c, authenticate, 'admin')
     if (denied) return denied
     const db = c.get('db')
     const month = c.req.query('month')
@@ -1116,7 +1143,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
   })
 
   app.post('/api/team/holiday', async (c) => {
-    const denied = await guard(c, authenticate, true)
+    const denied = await guard(c, authenticate, 'admin')
     if (denied) return denied
     const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null
     if (!body || typeof body.day !== 'string' || !isDayKey(body.day))
@@ -1134,7 +1161,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
   })
 
   app.delete('/api/team/holiday/:day', async (c) => {
-    const denied = await guard(c, authenticate, true)
+    const denied = await guard(c, authenticate, 'admin')
     if (denied) return denied
     const day = c.req.param('day')
     if (!isDayKey(day)) return c.json({ error: 'วันที่ไม่ถูกต้อง' }, 400)
@@ -1145,7 +1172,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
   })
 
   app.put('/api/team/holiday', async (c) => {
-    const denied = await guard(c, authenticate, true)
+    const denied = await guard(c, authenticate, 'admin')
     if (denied) return denied
     const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null
     if (!body || typeof body.oldDay !== 'string' || !isDayKey(body.oldDay))
@@ -1170,7 +1197,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
   /* --------------------------- daily notify (10:30) -------------------------- */
 
   app.post('/api/team/notify-daily', async (c) => {
-    const denied = await guard(c, authenticate, true)
+    const denied = await guard(c, authenticate, 'admin')
     if (denied) return denied
     const token = c.env.LINE_CHANNEL_ACCESS_TOKEN
     if (!token) return c.json({ error: 'ยังไม่ได้ตั้งค่า Messaging API' }, 503)

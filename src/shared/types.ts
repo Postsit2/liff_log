@@ -53,6 +53,8 @@ export type Session = {
   database: boolean
   /** True when the current user may open the team page. */
   canManage: boolean
+  /** True when the current user may open the team attendance view. */
+  canViewTeam: boolean
 }
 
 /* -------------------------------------------------------------------------- */
