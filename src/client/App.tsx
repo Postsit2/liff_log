@@ -294,9 +294,15 @@ export function App() {
 
     const today = state.today
     if (!today?.inAt) {
-      setAutoPrompt('in')
+      void (async () => {
+        await handlePunch('in', undefined, true)
+        setAutoSuccess(true)
+      })()
     } else if (!today.outAt) {
-      setAutoPrompt('out')
+      void (async () => {
+        await handlePunch('out', undefined, false)
+        setAutoSuccess(true)
+      })()
     } else {
       setNotice('ลงเวลาครบแล้วสำหรับวันนี้')
     }
