@@ -27,9 +27,6 @@ declare global {
 
 const LIFF_ID = ((import.meta.env.VITE_LIFF_ID as string | undefined)?.trim() || '2013465452-8Pr1w2Me')
 
-/** True when a LIFF id was set at build time. */
-export const hasLiffId = Boolean(LIFF_ID)
-
 function loadSdk(): Promise<LiffSdk> {
   if (window.liff) return Promise.resolve(window.liff)
   return new Promise((resolve, reject) => {
@@ -60,10 +57,8 @@ async function connect(): Promise<LiffSession | null> {
   // In the LINE app the user should already be logged in after init.
   if (!sdk.isLoggedIn()) return null
 
-  const [profile, idToken] = await Promise.all([
-    sdk.getProfile(),
-    Promise.resolve(sdk.getIDToken()),
-  ])
+  const profile = await sdk.getProfile()
+  const idToken = sdk.getIDToken()
   if (!idToken) {
     // Retry consent in external browsers when the id token is missing.
     if (!inClient) {
