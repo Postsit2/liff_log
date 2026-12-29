@@ -51,7 +51,7 @@ async function connect(): Promise<LiffSession | null> {
   // External browser: trigger LINE login automatically when needed.
   if (!sdk.isLoggedIn()) {
     if (!inClient) {
-      sdk.login({ scope: 'openid profile', redirectUri: window.location.href })
+      sdk.login({ scope: 'openid profile' })
     }
     return null
   }
@@ -61,7 +61,7 @@ async function connect(): Promise<LiffSession | null> {
   if (!idToken) {
     // Ask for consent again in external browsers when the id token is missing.
     if (!inClient) {
-      sdk.login({ scope: 'openid profile', redirectUri: window.location.href })
+      sdk.login({ scope: 'openid profile' })
     }
     return null
   }
