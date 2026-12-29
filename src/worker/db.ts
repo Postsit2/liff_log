@@ -64,6 +64,18 @@ const schema = [
     at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS audit_log_at ON audit_log(at DESC)`,
+  `CREATE TABLE IF NOT EXISTS error_log (
+    id TEXT PRIMARY KEY,
+    event TEXT NOT NULL,
+    path TEXT,
+    method TEXT,
+    user_id TEXT,
+    error_name TEXT,
+    error_message TEXT,
+    error_stack TEXT,
+    at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS error_log_at ON error_log(at DESC)`,
   `CREATE TABLE IF NOT EXISTS holidays (
     day TEXT PRIMARY KEY,
     note TEXT,
@@ -255,6 +267,44 @@ export async function insertAudit(
       'INSERT INTO audit_log (id, actor_sub, action, detail, at) VALUES (?, ?, ?, ?, ?)',
     )
     .bind(crypto.randomUUID(), actor, action, detail ?? null, Date.now())
+    .run()
+}
+
+export async function insertErrorLog(
+  db: D1Database,
+  entry: {
+    event: string
+    path?: string | null
+    method?: string | null
+    userId?: string | null
+    error: unknown
+  },
+): Promise<void> {
+  let name: string | null = null
+  let message: string | null = null
+  let stack: string | null = null
+  if (entry.error instanceof Error) {
+    name = entry.error.name
+    message = entry.error.message
+    stack = entry.error.stack ?? null
+  } else {
+    message = String(entry.error)
+  }
+  await db
+    .prepare(
+      'INSERT INTO error_log (id, event, path, method, user_id, error_name, error_message, error_stack, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    )
+    .bind(
+      crypto.randomUUID(),
+      entry.event,
+      entry.path ?? null,
+      entry.method ?? null,
+      entry.userId ?? null,
+      name,
+      message,
+      stack,
+      Date.now(),
+    )
     .run()
 }
 

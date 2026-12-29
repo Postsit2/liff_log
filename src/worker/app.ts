@@ -18,6 +18,7 @@ import {
   getRecentAudit,
   getSetting,
   insertAudit,
+  insertErrorLog,
   isDayKey,
   isMonthKey,
   lastDayOfMonth,
@@ -627,6 +628,17 @@ export function createApp(authenticate: Authenticate = currentUser) {
               : String(error),
         }),
       )
+      try {
+        await insertErrorLog(c.get('db'), {
+          event: 'attendance.get.fail',
+          path: c.req.path,
+          method: c.req.method,
+          userId: user?.id ?? null,
+          error,
+        })
+      } catch {
+        // Best-effort persistence; never mask the original error.
+      }
       throw error
     }
   })
@@ -772,6 +784,17 @@ export function createApp(authenticate: Authenticate = currentUser) {
               : String(error),
         }),
       )
+      try {
+        await insertErrorLog(c.get('db'), {
+          event: 'attendance.post.fail',
+          path: c.req.path,
+          method: c.req.method,
+          userId: user?.id ?? null,
+          error,
+        })
+      } catch {
+        // Best-effort persistence; never mask the original error.
+      }
       throw error
     }
   })
@@ -1062,6 +1085,31 @@ export function createApp(authenticate: Authenticate = currentUser) {
     const db = c.get('db')
     const entries = await getRecentAudit(db, 50)
     return c.json({ entries })
+  })
+
+  app.get('/api/team/error-log', async (c) => {
+    const db = c.get('db')
+    const limit = Math.min(
+      Math.max(Number(c.req.query('limit') ?? 50), 1),
+      200,
+    )
+    const result = await db
+      .prepare(
+        'SELECT id, event, path, method, user_id, error_name, error_message, error_stack, at FROM error_log ORDER BY at DESC LIMIT ?',
+      )
+      .bind(limit)
+      .all<{
+        id: string
+        event: string
+        path: string | null
+        method: string | null
+        user_id: string | null
+        error_name: string | null
+        error_message: string | null
+        error_stack: string | null
+        at: number
+      }>()
+    return c.json({ entries: result.results })
   })
 
   app.put('/api/team/settings', async (c) => {
@@ -1363,7 +1411,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
       ? c.json({ error: 'Endpoint not found.' }, 404)
       : c.env.ASSETS.fetch(c.req.raw),
   )
-  app.onError((err, c) => {
+  app.onError(async (err, c) => {
     console.error(
       JSON.stringify({
         level: 'error',
@@ -1376,6 +1424,21 @@ export function createApp(authenticate: Authenticate = currentUser) {
             : String(err),
       }),
     )
+    const db = c.env.DB
+    if (db) {
+      try {
+        await ensureSchema(db)
+        await insertErrorLog(db, {
+          event: 'app.unhandled',
+          path: c.req.path,
+          method: c.req.method,
+          userId: (c.get('user') as { id?: string } | undefined)?.id ?? null,
+          error: err,
+        })
+      } catch {
+        // Best-effort persistence.
+      }
+    }
     return Response.json(
       { error: 'เกิดข้อผิดพลาดในระบบ กรุณาลองอีกครั้ง' },
       { status: 500, headers: { 'Cache-Control': 'private, no-store' } },

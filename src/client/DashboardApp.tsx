@@ -22,6 +22,7 @@ import {
   deleteAttendanceRecord,
   decideLeaveRequest,
   getAuditLog,
+  getErrorLog,
   getHolidays,
   getShiftConfigs,
   saveShiftConfigs,
@@ -664,6 +665,19 @@ export function DashboardApp() {
   const [audit, setAudit] = useState<
     { id: string; actor: string; action: string; detail: string | null; at: number }[]
   >([])
+  const [errorLog, setErrorLog] = useState<
+    {
+      id: string
+      event: string
+      path: string | null
+      method: string | null
+      user_id: string | null
+      error_name: string | null
+      error_message: string | null
+      error_stack: string | null
+      at: number
+    }[]
+  >([])
   const [busyId, setBusyId] = useState<string | null>(null)
   const [busyShiftId, setBusyShiftId] = useState<string | null>(null)
   const [busyNicknameId, setBusyNicknameId] = useState<string | null>(null)
@@ -741,6 +755,11 @@ export function DashboardApp() {
       setOfficeRadius(next.office.radius === null ? '100' : String(next.office.radius))
       try {
         setAudit(await getAuditLog(token))
+      } catch {
+        // ignore
+      }
+      try {
+        setErrorLog(await getErrorLog(token))
       } catch {
         // ignore
       }
@@ -1410,6 +1429,38 @@ export function DashboardApp() {
                 </ul>
               </section>
             )}
+
+            <section className="mt-4 rounded-[26px] border border-white bg-white/90 p-4 shadow-[0_20px_50px_-44px_rgba(15,23,42,0.4)]">
+              <h2 className="text-[13px] font-extrabold text-slate-800">บันทึกข้อผิดพลาด (500)</h2>
+              {errorLog.length === 0 ? (
+                <p className="mt-2 text-[11px] text-slate-400">ไม่พบข้อผิดพลาด</p>
+              ) : (
+                <ul className="mt-2 space-y-3">
+                  {errorLog.map((entry) => (
+                    <li key={entry.id} className="rounded-xl border border-rose-100 bg-rose-50/60 p-3 text-[11px] text-slate-600">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-rose-700">{entry.event}</span>
+                        <span className="tabular-nums text-slate-400">
+                          {new Date(entry.at).toLocaleString('th-TH')}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-slate-500">
+                        {entry.method ?? '-'} {entry.path ?? '-'}
+                        {entry.user_id ? ` · ${entry.user_id}` : ''}
+                      </p>
+                      {entry.error_message && (
+                        <p className="mt-1 font-semibold text-rose-600">{entry.error_message}</p>
+                      )}
+                      {entry.error_stack && (
+                        <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-slate-900/90 p-2 text-[10px] text-slate-100">
+                          {entry.error_stack}
+                        </pre>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
           </>
         )}
       </div>
