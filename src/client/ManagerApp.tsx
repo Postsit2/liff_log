@@ -973,69 +973,6 @@ export function ManagerApp() {
                 </p>
               </div>
 
-              {session?.canManage && (
-              <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-4">
-                <label className="flex flex-col gap-1">
-                  <span className="text-[10.5px] font-bold text-slate-400">พิกัดออฟฟิศ (lat)</span>
-                  <input
-                    type="text"
-                    value={officeLat}
-                    onChange={(event) => setOfficeLat(event.target.value)}
-                    placeholder="13.7563"
-                    className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-[12.5px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
-                  />
-                </label>
-                <label className="flex flex-col gap-1">
-                  <span className="text-[10.5px] font-bold text-slate-400">พิกัดออฟฟิศ (lon)</span>
-                  <input
-                    type="text"
-                    value={officeLon}
-                    onChange={(event) => setOfficeLon(event.target.value)}
-                    placeholder="100.5018"
-                    className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-[12.5px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
-                  />
-                </label>
-                <label className="flex flex-col gap-1">
-                  <span className="text-[10.5px] font-bold text-slate-400">รัศมี (เมตร)</span>
-                  <input
-                    type="number"
-                    value={officeRadius}
-                    onChange={(event) => setOfficeRadius(event.target.value)}
-                    className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-[12.5px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
-                  />
-                </label>
-                <div className="flex items-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!navigator.geolocation) {
-                        setError('อุปกรณ์นี้ไม่รองรับ GPS')
-                        return
-                      }
-                      navigator.geolocation.getCurrentPosition(
-                        (pos) => {
-                          setOfficeLat(String(pos.coords.latitude))
-                          setOfficeLon(String(pos.coords.longitude))
-                        },
-                        () => setError('ไม่สามารถดึงพิกัดได้'),
-                        { enableHighAccuracy: true, timeout: 10000 },
-                      )
-                    }}
-                    className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-[12px] font-bold text-slate-600 transition hover:bg-slate-100"
-                  >
-                    ดึง GPS
-                  </button>
-                  <button
-                    type="button"
-                    onClick={saveOffice}
-                    disabled={savingOffice}
-                    className="h-10 flex-1 rounded-xl bg-[#06C755] px-3 text-[12px] font-bold text-white transition hover:bg-[#05b34c] disabled:opacity-60"
-                  >
-                    {savingOffice ? 'กำลังบันทึก…' : 'บันทึกพิกัด'}
-                  </button>
-                </div>
-              </div>
-              )}
             </section>
 
             <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -1288,30 +1225,6 @@ export function ManagerApp() {
 
             <AnomalySection report={report} />
 
-            {session?.canManage && (
-            <div className="mt-3 flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  if (!report) return
-                  setShowPdfPreview(true)
-                }}
-                className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-600 transition hover:bg-slate-50"
-              >
-                ดาวน์โหลด PDF
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (!report) return
-                  setShowMonthlySummary(true)
-                }}
-                className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-600 transition hover:bg-slate-50"
-              >
-                สรุปรายเดือน
-              </button>
-            </div>
-            )}
 
             <p className="mt-3 text-center text-[10.5px] font-medium leading-relaxed text-slate-400">
               นับว่ามาสายเมื่อลงเวลาเข้างานหลัง {workStart} น. · คลิกที่สถานะ “ขาด” หรือ
@@ -1320,24 +1233,6 @@ export function ManagerApp() {
               ชั่วโมงรวมคิดเฉพาะรอบที่ลงเวลาออกงานแล้ว · รอบที่ยังทำงานอยู่แสดงแบบเรียลไทม์
             </p>
 
-            {session?.canManage && audit.length > 0 && (
-              <section className="mt-4 rounded-[26px] border border-white bg-white/90 p-4 shadow-[0_20px_50px_-44px_rgba(15,23,42,0.4)]">
-                <h2 className="text-[13px] font-extrabold text-slate-800">บันทึกกิจกรรมล่าสุด</h2>
-                <ul className="mt-2 space-y-1.5">
-                  {audit.slice(0, 15).map((entry) => (
-                    <li
-                      key={entry.id}
-                      className="flex items-center justify-between gap-2 text-[11px] text-slate-500"
-                    >
-                      <span className="font-semibold text-slate-700">{entry.action}</span>
-                      <span className="tabular-nums">
-                        {new Date(entry.at).toLocaleString('th-TH')}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            )}
           </>
         )}
       </div>
