@@ -326,6 +326,27 @@ export async function setEmployeeShift(
     .run()
 }
 
+export async function setEmployeeName(
+  db: D1Database,
+  id: string,
+  name: string,
+): Promise<void> {
+  await db
+    .prepare('UPDATE employees SET name = ?, updated_at = ? WHERE owner_sub = ?')
+    .bind(name, Date.now(), id)
+    .run()
+}
+
+export async function deleteEmployee(
+  db: D1Database,
+  id: string,
+): Promise<void> {
+  await db.prepare('DELETE FROM attendance WHERE owner_sub = ?').bind(id).run()
+  await db.prepare('DELETE FROM leaves WHERE owner_sub = ?').bind(id).run()
+  await db.prepare('DELETE FROM leave_requests WHERE owner_sub = ?').bind(id).run()
+  await db.prepare('DELETE FROM employees WHERE owner_sub = ?').bind(id).run()
+}
+
 /* -------------------------------------------------------------------------- */
 /*                    Local preview sample team (dev only)                    */
 /* -------------------------------------------------------------------------- */

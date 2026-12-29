@@ -116,6 +116,29 @@ export async function saveEmployeeNickname(
   await readJson<{ ok: boolean }>(response)
 }
 
+export async function saveEmployee(
+  token: string | null,
+  memberId: string,
+  patch: { name?: string; nickname?: string; shift?: string },
+): Promise<void> {
+  const response = await fetch(
+    '/api/team/employee',
+    request(token, { method: 'PUT', body: JSON.stringify({ memberId, ...patch }) }),
+  )
+  await readJson<{ ok: boolean }>(response)
+}
+
+export async function deleteEmployee(
+  token: string | null,
+  memberId: string,
+): Promise<void> {
+  const response = await fetch(
+    `/api/team/employee/${encodeURIComponent(memberId)}`,
+    request(token, { method: 'DELETE' }),
+  )
+  await readJson<{ ok: boolean }>(response)
+}
+
 export async function getNewEmployeeCount(token: string | null): Promise<number> {
   const response = await fetch('/api/team/new-count', request(token))
   const data = await readJson<{ count: number }>(response)

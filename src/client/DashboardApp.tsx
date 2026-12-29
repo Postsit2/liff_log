@@ -32,6 +32,8 @@ import {
   notifyDaily,
   saveEmployeeShift,
   saveEmployeeNickname,
+  saveEmployee as saveEmployeeApi,
+  deleteEmployee as deleteEmployeeApi,
   getNewEmployeeCount,
   acknowledgeNewEmployees,
   deleteHoliday,
@@ -151,28 +153,29 @@ function MemberRow({
   now,
   workStart,
   busy,
-  busyShift,
-  busyNickname,
   busyDeleteId,
+  busyEmployeeId,
   onToggleLeave,
-  onShiftChange,
-  onNicknameChange,
   onDeleteRecord,
+  onSaveEmployee,
+  onDeleteEmployee,
 }: {
   member: TeamMember
   now: number
   workStart: string
   busy: boolean
-  busyShift: boolean
-  busyNickname: boolean
   busyDeleteId: string | null
+  busyEmployeeId: string | null
   onToggleLeave: (member: TeamMember) => void
-  onShiftChange: (member: TeamMember, shift: string) => void
-  onNicknameChange: (member: TeamMember, nickname: string) => void
   onDeleteRecord: (id: string) => void
+  onSaveEmployee: (member: TeamMember, patch: { name?: string; nickname?: string; shift?: string }) => void
+  onDeleteEmployee: (member: TeamMember) => void
 }) {
   const [expanded, setExpanded] = useState(false)
-  const [nickname, setNickname] = useState(member.nickname ?? '')
+  const [editing, setEditing] = useState(false)
+  const [editName, setEditName] = useState(member.name)
+  const [editNickname, setEditNickname] = useState(member.nickname ?? '')
+  const [editShift, setEditShift] = useState(member.shift ?? 'standard')
   const openMinutes = member.day.openSince
     ? Math.max(0, (now - member.day.openSince) / 60_000)
     : 0
@@ -225,52 +228,104 @@ function MemberRow({
         <p className="mt-0.5 truncate text-[9.5px] font-medium text-slate-400 select-all">
           {member.id}
         </p>
-        <div className="mt-1 flex items-center gap-1.5">
-          <input
-            type="text"
-            value={nickname}
-            onChange={(event) => setNickname(event.target.value)}
-            placeholder="ชื่อเล่น"
-            className="h-7 w-24 rounded-lg border border-slate-200 bg-white px-1.5 text-[10px] font-semibold text-slate-600 outline-none focus:border-[#06C755]"
-          />
-          <button
-            type="button"
-            onClick={() => onNicknameChange(member, nickname)}
-            disabled={busyNickname}
-            className="h-7 rounded-lg border border-slate-200 bg-white px-1.5 text-[10px] font-semibold text-slate-500 transition hover:bg-slate-100 disabled:opacity-60"
-          >
-            {busyNickname ? '...' : 'บันทึก'}
-          </button>
-        </div>
-        <div className="mt-1 flex items-center gap-1.5">
-          <select
-            value={member.shift ?? 'standard'}
-            disabled={busyShift}
-            onChange={(event) => onShiftChange(member, event.target.value)}
-            className="h-7 rounded-lg border border-slate-200 bg-white px-1.5 text-[10px] font-semibold text-slate-600 outline-none focus:border-[#06C755]"
-          >
-            {Object.entries(SHIFT_LABELS).map(([key, label]) => (
-              <option key={key} value={key}>
-                {label}
-              </option>
-            ))}
-          </select>
-          {busyShift && <Loader2 className="size-3 animate-spin text-slate-400" />}
-          {shiftTimeRange(member.shift, workStart) && (
-            <span className="text-[9px] font-semibold text-slate-400 tabular-nums">
-              ({shiftTimeRange(member.shift, workStart)})
+        {editing ? (
+          <div className="mt-1 space-y-1.5">
+            <input
+              type="text"
+              value={editName}
+              onChange={(event) => setEditName(event.target.value)}
+              placeholder="ชื่อ"
+              className="h-7 w-full rounded-lg border border-slate-200 bg-white px-1.5 text-[10px] font-semibold text-slate-600 outline-none focus:border-[#06C755]"
+            />
+            <input
+              type="text"
+              value={editNickname}
+              onChange={(event) => setEditNickname(event.target.value)}
+              placeholder="ชื่อเล่น"
+              className="h-7 w-full rounded-lg border border-slate-200 bg-white px-1.5 text-[10px] font-semibold text-slate-600 outline-none focus:border-[#06C755]"
+            />
+            <select
+              value={editShift}
+              onChange={(event) => setEditShift(event.target.value as any)}
+              className="h-7 w-full rounded-lg border border-slate-200 bg-white px-1.5 text-[10px] font-semibold text-slate-600 outline-none focus:border-[#06C755]"
+            >
+              {Object.entries(SHIFT_LABELS).map(([key, label]) => (
+                <option key={key} value={key}>
+                  {label}
+                </option>
+              ))}
+            </select>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  onSaveEmployee(member, {
+                    name: editName.trim() || member.name,
+                    nickname: editNickname.trim(),
+                    shift: editShift,
+                  })
+                  setEditing(false)
+                }}
+                disabled={busyEmployeeId === member.id}
+                className="h-7 rounded-lg bg-[#06C755] px-2 text-[10px] font-bold text-white transition hover:bg-[#05b34c] disabled:opacity-60"
+              >
+                {busyEmployeeId === member.id ? '...' : 'บันทึก'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditing(false)}
+                className="h-7 rounded-lg border border-slate-200 bg-white px-2 text-[10px] font-semibold text-slate-500 transition hover:bg-slate-100"
+              >
+                ยกเลิก
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+            {member.nickname && (
+              <p className="text-[10px] font-semibold text-slate-500">
+                ชื่อเล่น: {member.nickname}
+              </p>
+            )}
+            <span className="text-[10px] font-semibold text-slate-600">
+              {SHIFT_LABELS[member.shift ?? 'standard'] ?? member.shift}
             </span>
-          )}
-          {member.day.records.length > 0 && (
+            {shiftTimeRange(member.shift, workStart) && (
+              <span className="text-[9px] font-semibold text-slate-400 tabular-nums">
+                ({shiftTimeRange(member.shift, workStart)})
+              </span>
+            )}
             <button
               type="button"
-              onClick={() => setExpanded((value) => !value)}
-              className="h-7 rounded-lg border border-slate-200 bg-white px-1.5 text-[10px] font-semibold text-slate-500 transition hover:bg-slate-100"
+              onClick={() => {
+                setEditName(member.name)
+                setEditNickname(member.nickname ?? '')
+                setEditShift(member.shift ?? 'standard')
+                setEditing(true)
+              }}
+              className="h-7 rounded-lg border border-slate-200 bg-white px-2 text-[10px] font-semibold text-slate-500 transition hover:bg-slate-100"
             >
-              {expanded ? 'ซ่อน' : 'รายการ'}
+              แก้ไข
             </button>
-          )}
-        </div>
+            <button
+              type="button"
+              onClick={() => onDeleteEmployee(member)}
+              disabled={busyEmployeeId === member.id}
+              className="h-7 rounded-lg border border-rose-200 bg-rose-50 px-2 text-[10px] font-bold text-rose-600 transition hover:bg-rose-100 disabled:opacity-60"
+            >
+              {busyEmployeeId === member.id ? '...' : 'ลบ'}
+            </button>
+            {member.day.records.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setExpanded((value) => !value)}
+                className="h-7 rounded-lg border border-slate-200 bg-white px-1.5 text-[10px] font-semibold text-slate-500 transition hover:bg-slate-100"
+              >
+                {expanded ? 'ซ่อน' : 'รายการ'}
+              </button>
+            )}
+          </div>
+        )}
         <p className="mt-1 text-[10.5px] font-medium text-slate-400 tabular-nums sm:hidden">
           {isEmpty
             ? 'ยังไม่ลงเวลา'
@@ -613,6 +668,7 @@ export function DashboardApp() {
   const [busyShiftId, setBusyShiftId] = useState<string | null>(null)
   const [busyNicknameId, setBusyNicknameId] = useState<string | null>(null)
   const [busyDeleteId, setBusyDeleteId] = useState<string | null>(null)
+  const [busyEmployeeId, setBusyEmployeeId] = useState<string | null>(null)
   const [notifying, setNotifying] = useState(false)
   const [holidays, setHolidays] = useState<{ day: string; note: string | null }[]>([])
   const [shiftConfigs, setShiftConfigs] = useState<ShiftConfig[]>([])
@@ -820,6 +876,41 @@ export function DashboardApp() {
       }
     },
     [busyDeleteId, token, load],
+  )
+
+  const saveEmployee = useCallback(
+    async (member: TeamMember, patch: { name?: string; nickname?: string; shift?: string }) => {
+      if (busyEmployeeId) return
+      setBusyEmployeeId(member.id)
+      setError(null)
+      try {
+        await saveEmployeeApi(token, member.id, patch)
+        await load()
+      } catch (caught) {
+        setError(messageOf(caught))
+      } finally {
+        setBusyEmployeeId(null)
+      }
+    },
+    [busyEmployeeId, token, load],
+  )
+
+  const deleteEmployee = useCallback(
+    async (member: TeamMember) => {
+      if (!window.confirm(`ลบพนักงาน ${member.name} ใช่หรือไม่?`)) return
+      if (busyEmployeeId) return
+      setBusyEmployeeId(member.id)
+      setError(null)
+      try {
+        await deleteEmployeeApi(token, member.id)
+        await load()
+      } catch (caught) {
+        setError(messageOf(caught))
+      } finally {
+        setBusyEmployeeId(null)
+      }
+    },
+    [busyEmployeeId, token, load],
   )
 
   const liveOpenMinutes = useMemo(() => {
@@ -1096,13 +1187,12 @@ export function DashboardApp() {
                       now={now}
                       workStart={report?.workStart ?? workStart}
                       busy={busyId === member.id}
-                      busyShift={busyShiftId === member.id}
-                      busyNickname={busyNicknameId === member.id}
                       busyDeleteId={busyDeleteId}
+                      busyEmployeeId={busyEmployeeId}
                       onToggleLeave={toggleLeave}
-                      onShiftChange={changeShift}
-                      onNicknameChange={changeNickname}
                       onDeleteRecord={deleteRecord}
+                      onSaveEmployee={saveEmployee}
+                      onDeleteEmployee={deleteEmployee}
                     />
                   ))}
                 </ul>
