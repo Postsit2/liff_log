@@ -1208,7 +1208,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
   app.onError((err) => {
     console.error('UNHANDLED', err)
     return Response.json(
-      { error: 'เกิดข้อผิดพลาดในระบบ กรุณาลองอีกครั้ง', detail: String(err?.message ?? err) },
+      { error: 'เกิดข้อผิดพลาดในระบบ กรุณาลองอีกครั้ง' },
       { status: 500, headers: { 'Cache-Control': 'private, no-store' } },
     )
   },
