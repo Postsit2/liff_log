@@ -763,6 +763,8 @@ export function ManagerApp() {
     )
   }, [report, now])
 
+  const isDashboard = window.location.pathname.endsWith('/dashboard')
+
   return (
     <div className="relative min-h-screen overflow-x-hidden bg-[#F5FAF7] text-slate-800">
       <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
@@ -782,10 +784,12 @@ export function ManagerApp() {
         <header className="mt-4 flex flex-wrap items-end justify-between gap-3">
           <div>
             <h1 className="text-[24px] font-extrabold tracking-[-0.03em] text-slate-900 sm:text-[28px]">
-              ภาพรวมทีม
+              {isDashboard ? 'แดชบอร์ดผู้ดูแล' : 'ภาพรวมทีม'}
             </h1>
             <p className="mt-1 text-[12px] font-medium text-slate-500">
-              สถานะการเข้างานรายวัน และชั่วโมงรวมทั้งเดือน
+              {isDashboard
+                ? 'ตั้งค่าระบบ วันหยุด กะ และพิกัดออฟฟิศ'
+                : 'สถานะการเข้างานรายวัน และชั่วโมงรวมทั้งเดือน'}
             </p>
           </div>
           {report?.mode === 'preview' && (
@@ -826,6 +830,33 @@ export function ManagerApp() {
           </section>
         ) : (
           <>
+            {report && (
+              <section className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <div className="rounded-2xl border border-white bg-white/90 p-3 shadow-[0_12px_30px_-28px_rgba(15,23,42,0.4)]">
+                  <p className="text-[10px] font-bold text-slate-400">พนักงานทั้งหมด</p>
+                  <p className="mt-1 text-[20px] font-extrabold text-slate-900">{report.members.length}</p>
+                </div>
+                <div className="rounded-2xl border border-white bg-white/90 p-3 shadow-[0_12px_30px_-28px_rgba(15,23,42,0.4)]">
+                  <p className="text-[10px] font-bold text-slate-400">ลงเวลาแล้ว</p>
+                  <p className="mt-1 text-[20px] font-extrabold text-emerald-600">
+                    {report.members.filter((m) => m.day.inAt).length}
+                  </p>
+                </div>
+                <div className="rounded-2xl border border-white bg-white/90 p-3 shadow-[0_12px_30px_-28px_rgba(15,23,42,0.4)]">
+                  <p className="text-[10px] font-bold text-slate-400">มาสาย</p>
+                  <p className="mt-1 text-[20px] font-extrabold text-amber-600">
+                    {report.members.filter((m) => m.status === 'late').length}
+                  </p>
+                </div>
+                <div className="rounded-2xl border border-white bg-white/90 p-3 shadow-[0_12px_30px_-28px_rgba(15,23,42,0.4)]">
+                  <p className="text-[10px] font-bold text-slate-400">ขาด/ยังไม่ลง</p>
+                  <p className="mt-1 text-[20px] font-extrabold text-rose-600">
+                    {report.members.filter((m) => m.status === 'absent' || m.status === 'pending').length}
+                  </p>
+                </div>
+              </section>
+            )}
+
             <section className="mt-4 rounded-[24px] border border-white bg-white/85 p-3.5 shadow-[0_20px_50px_-44px_rgba(15,23,42,0.4)] backdrop-blur-xl">
               <div className="flex flex-wrap items-end gap-3">
                 <label className="flex flex-col gap-1">
