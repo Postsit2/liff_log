@@ -179,6 +179,7 @@ function MemberRow({
   const [editName, setEditName] = useState(member.name)
   const [editNickname, setEditNickname] = useState(member.nickname ?? '')
   const [editShift, setEditShift] = useState(member.shift ?? 'standard')
+  const [copiedId, setCopiedId] = useState<string | null>(null)
   const openMinutes = member.day.openSince
     ? Math.max(0, (now - member.day.openSince) / 60_000)
     : 0
@@ -228,9 +229,26 @@ function MemberRow({
           )}
           </div>
         </div>
-        <p className="mt-0.5 truncate text-[9.5px] font-medium text-slate-400 select-all">
-          {member.id}
-        </p>
+        <div className="mt-0.5 flex items-center gap-1.5">
+          <p className="truncate text-[9.5px] font-medium text-slate-400 select-all">
+            {member.id}
+          </p>
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(member.id)
+                setCopiedId(member.id)
+                window.setTimeout(() => setCopiedId(null), 1500)
+              } catch {
+                window.prompt('คัดลอก LINE ID นี้', member.id)
+              }
+            }}
+            className="shrink-0 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[9px] font-bold text-slate-500 transition hover:bg-slate-100"
+          >
+            {copiedId === member.id ? 'คัดลอกแล้ว' : 'คัดลอก'}
+          </button>
+        </div>
         {editing ? (
           <div className="mt-1 space-y-1.5">
             <input

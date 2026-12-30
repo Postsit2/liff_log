@@ -98,19 +98,12 @@ async function readAnnouncements(db: D1Database): Promise<Announcement[]> {
   return parseAnnouncements(raw, legacy)
 }
 
-async function ackedAnnouncementIds(
-  db: D1Database,
-  userId: string,
-): Promise<Map<string, number>> {
+async function ackedAnnouncementIds(db: D1Database, userId: string): Promise<Set<string>> {
   const result = await db
-    .prepare(
-      'SELECT announcement_id, version FROM qr_announcement_acks WHERE owner_sub = ? AND day = ?',
-    )
+    .prepare('SELECT announcement_id FROM qr_announcement_acks WHERE owner_sub = ? AND day = ?')
     .bind(userId, dayKeyOf(Date.now()))
-    .all<{ announcement_id: string; version: number }>()
-  const map = new Map<string, number>()
-  for (const row of result.results) map.set(row.announcement_id, row.version ?? 0)
-  return map
+    .all<{ announcement_id: string }>()
+  return new Set(result.results.map((row) => row.announcement_id))
 }
 const QR_TOKEN_TTL_MS = 60_000
 const AUTO_QR_FREE_BEFORE_MINUTES = 6 * 60
@@ -753,7 +746,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
       qrMode: qr.mode,
       announcements: announcements.map((item) => ({
         ...item,
-        acked: (acked.get(item.id) ?? -1) >= item.updatedAt,
+        acked: acked.has(`${item.id}:${item.updatedAt}`),
       })),
     }
   }
@@ -883,11 +876,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
       const required = (await readAnnouncements(db)).filter((item) => item.requireAck)
       if (required.length) {
         const acked = await ackedAnnouncementIds(db, user.id)
-        if (
-          required.some(
-            (item) => (acked.get(item.id) ?? -1) < item.updatedAt,
-          )
-        )
+        if (required.some((item) => !acked.has(`${item.id}:${item.updatedAt}`)))
           return c.json({ error: 'กรุณากดรับทราบประกาศก่อนลงเวลาเข้างาน' }, 400)
       }
     }
@@ -1434,7 +1423,9 @@ export function createApp(authenticate: Authenticate = currentUser) {
     const user = c.get('user')
     const announcements = await readAnnouncements(db)
     const required = new Map(
-      announcements.filter((item) => item.requireAck).map((item) => [item.id, item.updatedAt]),
+      announcements
+        .filter((item) => item.requireAck)
+        .map((item) => [item.id, item.updatedAt]),
     )
     const day = dayKeyOf(Date.now())
     for (const id of ids) {
@@ -1442,17 +1433,17 @@ export function createApp(authenticate: Authenticate = currentUser) {
       const version = required.get(id) ?? 0
       await db
         .prepare(
-          `INSERT INTO qr_announcement_acks (owner_sub, announcement_id, day, version, acked_at) VALUES (?, ?, ?, ?, ?)
-           ON CONFLICT(owner_sub, announcement_id, day) DO UPDATE SET version = excluded.version, acked_at = excluded.acked_at`,
+          `INSERT INTO qr_announcement_acks (owner_sub, announcement_id, day, acked_at) VALUES (?, ?, ?, ?)
+           ON CONFLICT(owner_sub, announcement_id, day) DO UPDATE SET acked_at = excluded.acked_at`,
         )
-        .bind(user.id, id, day, version, Date.now())
+        .bind(user.id, `${id}:${version}`, day, Date.now())
         .run()
     }
     const acked = await ackedAnnouncementIds(db, user.id)
     return c.json({
       announcements: announcements.map((item) => ({
         ...item,
-        acked: (acked.get(item.id) ?? -1) >= item.updatedAt,
+        acked: acked.has(`${item.id}:${item.updatedAt}`),
       })),
     })
   })
