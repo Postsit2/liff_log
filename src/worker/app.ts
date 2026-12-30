@@ -1704,20 +1704,31 @@ export function createApp(authenticate: Authenticate = currentUser) {
   app.get('/api/qr', async (c) => {
     const key = c.req.query('key') || ''
     if (!c.env.DB) return c.json({ error: 'ระบบยังไม่ได้ตั้งค่าฐานข้อมูล' }, 503)
-    await ensureSchema(c.env.DB)
-    const saved = await getSetting(c.env.DB, QR_DISPLAY_KEY_KEY)
-    if (!saved || !key || key !== saved)
-      return c.json({ error: 'ลิงก์ QR ไม่ถูกต้องหรือถูกยกเลิกแล้ว' }, 403)
-    const announcements = await readAnnouncements(c.env.DB)
-    const lastPunch = await c.env.DB
-      .prepare('SELECT MAX(at) AS at FROM attendance WHERE day = ?')
-      .bind(dayKeyOf(Date.now()))
-      .first<{ at: number | null }>()
-    return c.json({
-      ...(await currentOrNewQrToken(c.env.DB, 'qr-link')),
-      announcements,
-      lastPunchAt: lastPunch?.at ?? 0,
-    })
+    try {
+      await ensureSchema(c.env.DB)
+      const saved = await getSetting(c.env.DB, QR_DISPLAY_KEY_KEY)
+      if (!saved || !key || key !== saved)
+        return c.json({ error: 'ลิงก์ QR ไม่ถูกต้องหรือถูกยกเลิกแล้ว' }, 403)
+      const announcements = await readAnnouncements(c.env.DB)
+      const lastPunch = await c.env.DB
+        .prepare('SELECT MAX(at) AS at FROM attendance WHERE day = ?')
+        .bind(dayKeyOf(Date.now()))
+        .first<{ at: number | null }>()
+      return c.json({
+        ...(await currentOrNewQrToken(c.env.DB, 'qr-link')),
+        announcements,
+        lastPunchAt: lastPunch?.at ?? 0,
+      })
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          level: 'warn',
+          event: 'qr.display.d1',
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      )
+      return c.json({ error: 'ฐานข้อมูลไม่พร้อม กรุณาลองใหม่' }, 503)
+    }
   })
 
   /* ------------------------------ shift times (manager) --------------------- */
