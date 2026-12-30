@@ -88,6 +88,8 @@ export type Session = {
   canManage: boolean
   /** True when the current user may open the team attendance view. */
   canViewTeam: boolean
+  /** True when the current user may open the admin /dashboard page. */
+  canDashboard: boolean
   debug?: {
     managerIdsCount: number
     isInManagerList: boolean

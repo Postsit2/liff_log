@@ -377,6 +377,7 @@ async function issueQrToken(
 
 const MANAGER_IDS_KEY = 'manager_line_ids'
 const VIEWER_IDS_KEY = 'viewer_line_ids'
+const DASHBOARD_IDS_KEY = 'dashboard_line_ids'
 
 async function readStoredIds(db: D1Database | null | undefined, key: string): Promise<string[]> {
   if (!db) return []
@@ -399,6 +400,11 @@ async function readStoredManagerIds(db?: D1Database | null): Promise<string[]> {
 /** Viewer LINE ids stored in D1 settings (team view only). */
 async function readStoredViewerIds(db?: D1Database | null): Promise<string[]> {
   return readStoredIds(db, VIEWER_IDS_KEY)
+}
+
+/** Dashboard LINE ids stored in D1 settings (manager page + /dashboard). */
+async function readStoredDashboardIds(db?: D1Database | null): Promise<string[]> {
+  return readStoredIds(db, DASHBOARD_IDS_KEY)
 }
 
 /** Returns the active QR token, or creates a new one when none is valid. */
@@ -427,6 +433,21 @@ async function isManagerOrOwner(
   if (user.id === 'Uc44608914d67ace8f07dd7e678efcfcd') return true
   if (managerIds(env).includes(user.id)) return true
   if (db && (await readStoredManagerIds(db)).includes(user.id)) return true
+  if (db && (await readStoredDashboardIds(db)).includes(user.id)) return true
+  return false
+}
+
+/** True when the user may open the admin /dashboard page. */
+async function isDashboardOrOwner(
+  request: Request,
+  user: AttendanceUser,
+  env: Env,
+  db?: D1Database | null,
+): Promise<boolean> {
+  if (identityMode(request, env) === 'preview') return true
+  if (user.id === 'Uc44608914d67ace8f07dd7e678efcfcd') return true
+  if (managerIds(env).includes(user.id)) return true
+  if (db && (await readStoredDashboardIds(db)).includes(user.id)) return true
   return false
 }
 
@@ -445,7 +466,7 @@ async function canViewTeam(
 async function guard(
   c: Context<AppContext>,
   authenticate: Authenticate,
-  level: 'auth' | 'team' | 'admin' = 'auth',
+  level: 'auth' | 'team' | 'admin' | 'dashboard' = 'auth',
 ): Promise<Response | null> {
   const user = await authenticate(c.req.raw, c.env)
   if (!user) return c.json({ error: 'ต้องเข้าสู่ระบบด้วย LINE ก่อนใช้งาน' }, 401)
@@ -461,6 +482,8 @@ async function guard(
     return c.json({ error: 'หน้านี้สำหรับหัวหน้าทีมเท่านั้น' }, 403)
   if (level === 'admin' && !(await isManagerOrOwner(c.req.raw, user, c.env, c.env.DB)))
     return c.json({ error: 'หน้านี้สำหรับหัวหน้าทีมเท่านั้น' }, 403)
+  if (level === 'dashboard' && !(await isDashboardOrOwner(c.req.raw, user, c.env, c.env.DB)))
+    return c.json({ error: 'หน้านี้สำหรับผู้ดูแลแดชบอร์ดเท่านั้น' }, 403)
   c.set('user', user)
   c.set('db', c.env.DB)
   return null
@@ -742,16 +765,19 @@ export function createApp(authenticate: Authenticate = currentUser) {
     const user = await authenticate(c.req.raw, c.env)
     let manage = false
     let viewTeam = false
+    let dashboard = false
     let dbShift: string | null = null
     if (user?.id === 'Uc44608914d67ace8f07dd7e678efcfcd') {
       manage = true
       viewTeam = true
+      dashboard = true
     }
     if (user && c.env.DB) {
       try {
         await ensureSchema(c.env.DB)
         if (!viewTeam) manage = await isManagerOrOwner(c.req.raw, user, c.env, c.env.DB)
         if (!viewTeam) viewTeam = await canViewTeam(c.req.raw, user, c.env, c.env.DB)
+        dashboard = await isDashboardOrOwner(c.req.raw, user, c.env, c.env.DB)
         const row = await c.env.DB
           .prepare('SELECT shift FROM employees WHERE owner_sub = ?')
           .bind(user.id)
@@ -761,11 +787,13 @@ export function createApp(authenticate: Authenticate = currentUser) {
         if (user?.id !== 'Uc44608914d67ace8f07dd7e678efcfcd') {
           manage = false
           viewTeam = false
+          dashboard = false
         }
       }
     } else if (user) {
       manage = identityMode(c.req.raw, c.env) === 'preview' || user.id === 'Uc44608914d67ace8f07dd7e678efcfcd'
       viewTeam = manage
+      dashboard = manage
     }
     return c.json({
       user,
@@ -773,6 +801,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
       database: Boolean(c.env.DB),
       canManage: manage,
       canViewTeam: viewTeam,
+      canDashboard: dashboard,
       debug: {
         managerIdsCount: managerIds(c.env).length,
         isInManagerList: user ? managerIds(c.env).includes(user.id) : false,
@@ -1366,7 +1395,9 @@ export function createApp(authenticate: Authenticate = currentUser) {
       await next()
       return
     }
-    const denied = await guard(c, authenticate, 'admin')
+    const dashboardOnly =
+      c.req.path === '/api/team/branches' || c.req.path === '/api/team/error-log'
+    const denied = await guard(c, authenticate, dashboardOnly ? 'dashboard' : 'admin')
     if (denied) return denied
     if (identityMode(c.req.raw, c.env) === 'preview')
       await seedPreviewTeam(c.get('db'), Date.now())
@@ -1686,6 +1717,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
     return c.json({
       ids: await readStoredManagerIds(c.get('db')),
       viewerIds: await readStoredViewerIds(c.get('db')),
+      dashboardIds: await readStoredDashboardIds(c.get('db')),
       envCount: managerIds(c.env).length,
     })
   })
@@ -1729,6 +1761,28 @@ export function createApp(authenticate: Authenticate = currentUser) {
       viewerIds = viewers
     }
 
+    let dashboardIds: string[] | null = null
+    if (record.dashboardIds !== undefined) {
+      if (!(await isDashboardOrOwner(c.req.raw, c.get('user'), c.env, c.get('db'))))
+        return c.json({ error: 'เฉพาะผู้ดูแลแดชบอร์ดเท่านั้นที่แก้ไขรายชื่อนี้ได้' }, 403)
+      if (!Array.isArray(record.dashboardIds))
+        return c.json({ error: 'ข้อมูลผู้ดูแลแดชบอร์ดไม่ถูกต้อง' }, 400)
+      if (record.dashboardIds.length > 50)
+        return c.json({ error: 'เพิ่มผู้ดูแลแดชบอร์ดได้ไม่เกิน 50 คน' }, 400)
+      const admins: string[] = []
+      for (const raw of record.dashboardIds) {
+        if (typeof raw !== 'string') return c.json({ error: 'LINE ID ไม่ถูกต้อง' }, 400)
+        const id = raw.trim()
+        if (!/^[A-Za-z0-9._-]{4,64}$/.test(id))
+          return c.json(
+            { error: 'LINE ID ไม่ถูกต้อง (ต้องเป็นตัวอักษรหรือตัวเลข ไม่มีช่องว่าง)' },
+            400,
+          )
+        if (!ids.includes(id) && !admins.includes(id)) admins.push(id)
+      }
+      dashboardIds = admins
+    }
+
     const db = c.get('db')
     await setSetting(db, MANAGER_IDS_KEY, JSON.stringify(ids))
     await insertAudit(
@@ -1746,16 +1800,26 @@ export function createApp(authenticate: Authenticate = currentUser) {
         viewerIds.join(', ').slice(0, 500) || null,
       )
     }
+    if (dashboardIds !== null) {
+      await setSetting(db, DASHBOARD_IDS_KEY, JSON.stringify(dashboardIds))
+      await insertAudit(
+        db,
+        c.get('user').id,
+        'dashboard_ids_changed',
+        dashboardIds.join(', ').slice(0, 500) || null,
+      )
+    }
     return c.json({
       ids,
       viewerIds: viewerIds ?? (await readStoredViewerIds(db)),
+      dashboardIds: dashboardIds ?? (await readStoredDashboardIds(db)),
     })
   })
 
   /* --------------------------- Branches (manager) --------------------------- */
 
   app.get('/api/team/branches', async (c) => {
-    const denied = await guard(c, authenticate, 'auth')
+    const denied = await guard(c, authenticate, 'dashboard')
     if (denied) return denied
     if (!(await isManagerOrOwner(c.req.raw, c.get('user'), c.env, c.get('db')))) return c.json({ error: 'forbidden' }, 403)
     const db = c.get('db')
@@ -1767,7 +1831,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
   })
 
   app.put('/api/team/branches', async (c) => {
-    const denied = await guard(c, authenticate, 'auth')
+    const denied = await guard(c, authenticate, 'dashboard')
     if (denied) return denied
     if (!(await isManagerOrOwner(c.req.raw, c.get('user'), c.env, c.get('db')))) return c.json({ error: 'forbidden' }, 403)
     const body = await c.req.json().catch(() => null)

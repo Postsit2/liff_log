@@ -337,24 +337,30 @@ export async function saveOfficeSettings(
 
 export async function getManagerIds(
   token: string | null,
-): Promise<{ ids: string[]; viewerIds: string[]; envCount: number }> {
+): Promise<{ ids: string[]; viewerIds: string[]; dashboardIds: string[]; envCount: number }> {
   const response = await fetch('/api/admin/manager-ids', request(token))
-  return readJson<{ ids: string[]; viewerIds: string[]; envCount: number }>(response)
+  return readJson<{ ids: string[]; viewerIds: string[]; dashboardIds: string[]; envCount: number }>(
+    response,
+  )
 }
 
 export async function saveManagerIds(
   token: string | null,
   ids: string[],
   viewerIds?: string[],
-): Promise<{ ids: string[]; viewerIds: string[] }> {
+  dashboardIds?: string[],
+): Promise<{ ids: string[]; viewerIds: string[]; dashboardIds: string[] }> {
+  const payload: Record<string, string[]> = { ids }
+  if (viewerIds !== undefined) payload.viewerIds = viewerIds
+  if (dashboardIds !== undefined) payload.dashboardIds = dashboardIds
   const response = await fetch(
     '/api/admin/manager-ids',
     request(token, {
       method: 'PUT',
-      body: JSON.stringify(viewerIds === undefined ? { ids } : { ids, viewerIds }),
+      body: JSON.stringify(payload),
     }),
   )
-  return readJson<{ ids: string[]; viewerIds: string[] }>(response)
+  return readJson<{ ids: string[]; viewerIds: string[]; dashboardIds: string[] }>(response)
 }
 
 export type AuditEntry = {

@@ -1011,6 +1011,7 @@ test('permissions come from LINE ID lists, not employee shift', async () => {
     (await (await asUser(user, '/api/session')).json()) as {
       canManage: boolean
       canViewTeam: boolean
+      canDashboard: boolean
     }
 
   for (const [id, shift] of [
@@ -1045,6 +1046,7 @@ test('permissions come from LINE ID lists, not employee shift', async () => {
   expect(await sessionFor('shiftmanager')).toMatchObject({
     canManage: false,
     canViewTeam: true,
+    canDashboard: false,
   })
   expect((await asUser('shiftmanager', '/api/team')).status).toBe(200)
   expect(
@@ -1065,7 +1067,37 @@ test('permissions come from LINE ID lists, not employee shift', async () => {
   expect(await sessionFor('idmanager')).toMatchObject({
     canManage: true,
     canViewTeam: true,
+    canDashboard: false,
   })
+  expect((await asUser('idmanager', '/api/team/branches')).status).toBe(403)
+
+  // Dashboard access is a separate LINE ID list.
+  expect(
+    (
+      await asUser('idmanager', '/api/admin/manager-ids', 'PUT', {
+        ids: ['boss'],
+        dashboardIds: ['idmanager'],
+      })
+    ).status,
+  ).toBe(403)
+  expect(
+    (
+      await asBoss('/api/admin/manager-ids', 'PUT', {
+        ids: ['boss', 'idmanager'],
+        viewerIds: ['shiftmanager'],
+        dashboardIds: ['dashboarduser'],
+      })
+    ).status,
+  ).toBe(200)
+  expect(await sessionFor('idmanager')).toMatchObject({
+    canManage: true,
+    canDashboard: false,
+  })
+  expect(await sessionFor('dashboarduser')).toMatchObject({
+    canManage: true,
+    canDashboard: true,
+  })
+  expect((await asUser('dashboarduser', '/api/team/branches')).status).toBe(200)
 
   expect(
     (
@@ -1081,6 +1113,7 @@ test('permissions come from LINE ID lists, not employee shift', async () => {
       await asBoss('/api/admin/manager-ids', 'PUT', {
         ids: [],
         viewerIds: [],
+        dashboardIds: [],
       })
     ).status,
   ).toBe(200)
