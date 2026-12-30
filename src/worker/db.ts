@@ -9,7 +9,7 @@ export function isRetryableD1Error(error: unknown): boolean {
   return /network connection lost|D1_ERROR|fetch failed|timed out|timeout/i.test(message)
 }
 
-export async function retryD1<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
+export async function retryD1<T>(fn: () => Promise<T>, attempts = 5): Promise<T> {
   let lastError: unknown
   for (let attempt = 0; attempt < attempts; attempt++) {
     try {
@@ -17,7 +17,7 @@ export async function retryD1<T>(fn: () => Promise<T>, attempts = 3): Promise<T>
     } catch (error) {
       lastError = error
       if (!isRetryableD1Error(error) || attempt === attempts - 1) throw error
-      await new Promise((resolve) => setTimeout(resolve, 100 * (attempt + 1)))
+      await new Promise((resolve) => setTimeout(resolve, 100 * 2 ** attempt))
     }
   }
   throw lastError
@@ -150,64 +150,30 @@ const ready = new WeakMap<D1Database, Promise<void>>()
 export function ensureSchema(db: D1Database): Promise<void> {
   let pending = ready.get(db)
   if (!pending) {
-    pending = db
-      .batch(schema.map((sql) => db.prepare(sql)))
-      .then(async () => {
+    pending = retryD1(async () => {
+      await db.batch(schema.map((sql) => db.prepare(sql)))
+      const alters = [
+        'ALTER TABLE employees ADD COLUMN shift TEXT',
+        'ALTER TABLE employees ADD COLUMN nickname TEXT',
+        'ALTER TABLE employees ADD COLUMN is_new INTEGER NOT NULL DEFAULT 0',
+        'ALTER TABLE leave_requests ADD COLUMN decision_note TEXT',
+        'ALTER TABLE attendance ADD COLUMN photo_key TEXT',
+        'ALTER TABLE attendance ADD COLUMN branch_id TEXT',
+        'ALTER TABLE attendance ADD COLUMN device_id TEXT',
+        'ALTER TABLE attendance ADD COLUMN lat REAL',
+        'ALTER TABLE attendance ADD COLUMN lon REAL',
+      ]
+      for (const sql of alters) {
         try {
-          await db.prepare('ALTER TABLE employees ADD COLUMN shift TEXT').run()
+          await db.prepare(sql).run()
         } catch {
           // Column already exists; ignore.
         }
-        try {
-          await db.prepare('ALTER TABLE employees ADD COLUMN nickname TEXT').run()
-        } catch {
-          // Column already exists; ignore.
-        }
-        try {
-          await db.prepare('ALTER TABLE employees ADD COLUMN is_new INTEGER NOT NULL DEFAULT 0').run()
-        } catch {
-          // Column already exists; ignore.
-        }
-        try {
-          await db.prepare('ALTER TABLE leave_requests ADD COLUMN decision_note TEXT').run()
-        } catch {
-          // Column already exists; ignore.
-        }
-        try {
-          await db.prepare('ALTER TABLE attendance ADD COLUMN photo_key TEXT').run()
-        } catch {
-          // Column already exists; ignore.
-        }
-        try {
-          await db.prepare('ALTER TABLE attendance ADD COLUMN branch_id TEXT').run()
-        } catch {
-          // Column already exists; ignore.
-        }
-        try {
-          await db.prepare('ALTER TABLE attendance ADD COLUMN device_id TEXT').run()
-        } catch {
-          // Column already exists; ignore.
-        }
-        try {
-          await db.prepare('ALTER TABLE attendance ADD COLUMN lat REAL').run()
-        } catch {
-          // Column already exists; ignore.
-        }
-        try {
-          await db.prepare('ALTER TABLE attendance ADD COLUMN lon REAL').run()
-        } catch {
-          // Column already exists; ignore.
-        }
-        try {
-          await db.prepare('ALTER TABLE attendance ADD COLUMN branch_id TEXT').run()
-        } catch {
-          // Column already exists; ignore.
-        }
-      })
-      .catch((error) => {
-        ready.delete(db)
-        throw error
-      })
+      }
+    }).catch((error) => {
+      ready.delete(db)
+      throw error
+    })
     ready.set(db, pending)
   }
   return pending
