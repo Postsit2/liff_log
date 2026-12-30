@@ -59,6 +59,127 @@ const QR_ANNOUNCEMENTS_KEY = 'qr_announcements'
 const QR_ANNOUNCEMENT_KEY = 'qr_announcement'
 const QR_ANNOUNCEMENT_MAX = 500
 const QR_ANNOUNCEMENT_MAX_ITEMS = 10
+const LOCKED_MONTHS_KEY = 'locked_months'
+
+type ResolvedShift = {
+  start: string
+  late: number
+  forcedOut: string | null
+  offOnHoly: boolean
+  hasSchedule: boolean
+}
+type ShiftOverrides = Record<
+  string,
+  { start?: string; late?: number; forcedOut?: string | null; offOnHoly?: boolean }
+>
+const FIXED_SHIFTS: Record<string, ResolvedShift> = {
+  back: { start: '05:30', late: 10, forcedOut: '12:00', offOnHoly: true, hasSchedule: true },
+  cashier_am: { start: '05:30', late: 10, forcedOut: '16:00', offOnHoly: false, hasSchedule: true },
+  cashier_pm: { start: '10:00', late: 10, forcedOut: '20:00', offOnHoly: true, hasSchedule: true },
+  cleaner: { start: '10:00', late: 10, forcedOut: '16:00', offOnHoly: true, hasSchedule: true },
+  manager: { start: '05:00', late: 60, forcedOut: '20:00', offOnHoly: true, hasSchedule: true },
+  owner: { start: '', late: 0, forcedOut: null, offOnHoly: false, hasSchedule: false },
+}
+
+function resolveShiftConfig(
+  shift: string | null,
+  workStart: string,
+  overrides: ShiftOverrides,
+): ResolvedShift {
+  const key = shift ?? 'standard'
+  if (key === 'standard')
+    return {
+      start: workStart,
+      late: 0,
+      forcedOut: null,
+      offOnHoly: true,
+      hasSchedule: true,
+    }
+  const base = FIXED_SHIFTS[key] ?? FIXED_SHIFTS.manager!
+  const override = overrides[key]
+  if (!override) return base
+  return {
+    ...base,
+    start:
+      typeof override.start === 'string' && TIME_PATTERN.test(override.start)
+        ? override.start
+        : base.start,
+    late:
+      typeof override.late === 'number' && Number.isFinite(override.late)
+        ? override.late
+        : base.late,
+    forcedOut:
+      override.forcedOut === null
+        ? null
+        : typeof override.forcedOut === 'string' && TIME_PATTERN.test(override.forcedOut)
+          ? override.forcedOut
+          : base.forcedOut,
+    offOnHoly:
+      typeof override.offOnHoly === 'boolean' ? override.offOnHoly : base.offOnHoly,
+  }
+}
+
+function cappedDayMinutes(day: DaySummary, cfg: ResolvedShift): number {
+  if (!cfg.hasSchedule || !cfg.forcedOut) return day.minutes
+  const forcedTs =
+    Date.parse(`${day.day}T00:00:00+07:00`) + parseTime(cfg.forcedOut) * 60_000
+  let totalMs = 0
+  let open: number | null = null
+  for (const record of [...day.records].sort((a, b) => a.at - b.at)) {
+    if (record.kind === 'in') {
+      if (open === null) open = record.at
+    } else if (open !== null) {
+      const out = Math.min(record.at, forcedTs)
+      if (out > open) totalMs += out - open
+      open = null
+    }
+  }
+  if (open !== null) {
+    const closeAt = Math.min(Date.now(), forcedTs)
+    if (closeAt > open) totalMs += closeAt - open
+  }
+  return Math.round(totalMs / 60_000)
+}
+
+function overtimeMinutes(day: DaySummary, cfg: ResolvedShift): number {
+  if (!cfg.hasSchedule || !cfg.forcedOut) return 0
+  const forcedTs =
+    Date.parse(`${day.day}T00:00:00+07:00`) + parseTime(cfg.forcedOut) * 60_000
+  let totalMs = 0
+  let open: number | null = null
+  for (const record of [...day.records].sort((a, b) => a.at - b.at)) {
+    if (record.kind === 'in') {
+      if (open === null) open = record.at
+    } else if (open !== null) {
+      const start = Math.max(open, forcedTs)
+      if (record.at > start) totalMs += record.at - start
+      open = null
+    }
+  }
+  return Math.round(totalMs / 60_000)
+}
+
+function parseLockedMonths(raw: string | null): string[] {
+  if (!raw) return []
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    const months = parsed.filter(
+      (item): item is string => typeof item === 'string' && isMonthKey(item),
+    )
+    return [...new Set(months)].sort()
+  } catch {
+    return []
+  }
+}
+
+async function readLockedMonths(db: D1Database): Promise<string[]> {
+  return parseLockedMonths(await getSetting(db, LOCKED_MONTHS_KEY))
+}
+
+async function monthIsLocked(db: D1Database, month: string): Promise<boolean> {
+  return (await readLockedMonths(db)).includes(month)
+}
 
 type Announcement = { id: string; text: string; requireAck: boolean; updatedAt: number }
 
@@ -255,12 +376,12 @@ async function issueQrToken(
 }
 
 const MANAGER_IDS_KEY = 'manager_line_ids'
+const VIEWER_IDS_KEY = 'viewer_line_ids'
 
-/** Manager LINE ids added from the dashboard (stored in D1 settings). */
-async function readStoredManagerIds(db?: D1Database | null): Promise<string[]> {
+async function readStoredIds(db: D1Database | null | undefined, key: string): Promise<string[]> {
   if (!db) return []
   try {
-    const raw = await getSetting(db, MANAGER_IDS_KEY)
+    const raw = await getSetting(db, key)
     if (!raw) return []
     const parsed: unknown = JSON.parse(raw)
     if (!Array.isArray(parsed)) return []
@@ -268,6 +389,16 @@ async function readStoredManagerIds(db?: D1Database | null): Promise<string[]> {
   } catch {
     return []
   }
+}
+
+/** Manager LINE ids stored in D1 settings (full access). */
+async function readStoredManagerIds(db?: D1Database | null): Promise<string[]> {
+  return readStoredIds(db, MANAGER_IDS_KEY)
+}
+
+/** Viewer LINE ids stored in D1 settings (team view only). */
+async function readStoredViewerIds(db?: D1Database | null): Promise<string[]> {
+  return readStoredIds(db, VIEWER_IDS_KEY)
 }
 
 /** Returns the active QR token, or creates a new one when none is valid. */
@@ -296,12 +427,7 @@ async function isManagerOrOwner(
   if (user.id === 'Uc44608914d67ace8f07dd7e678efcfcd') return true
   if (managerIds(env).includes(user.id)) return true
   if (db && (await readStoredManagerIds(db)).includes(user.id)) return true
-  if (!db) return false
-  const row = await db
-    .prepare('SELECT shift FROM employees WHERE owner_sub = ?')
-    .bind(user.id)
-    .first<{ shift: string | null }>()
-  return row?.shift === 'owner'
+  return false
 }
 
 async function canViewTeam(
@@ -312,12 +438,7 @@ async function canViewTeam(
 ): Promise<boolean> {
   if (user.id === 'Uc44608914d67ace8f07dd7e678efcfcd') return true
   if (await isManagerOrOwner(request, user, env, db)) return true
-  if (!db) return false
-  const row = await db
-    .prepare('SELECT shift FROM employees WHERE owner_sub = ?')
-    .bind(user.id)
-    .first<{ shift: string | null }>()
-  return row?.shift === 'manager'
+  return db ? (await readStoredViewerIds(db)).includes(user.id) : false
 }
 
 /** Requires a signed-in user, a database, and the manager role. */
@@ -384,7 +505,7 @@ const buildTeamReport = async (
 ): Promise<TeamReport> => {
   const monthStartMs = Date.parse(`${month}-01T00:00:00+07:00`)
   const monthEndMs = Date.parse(`${lastDayOfMonth(month)}T23:59:59+07:00`)
-  const [employees, monthRows, leaveRows, holidayRows, auditRows, savedStart, officeLat, officeLon, officeRadius, savedShifts, savedQrMode, savedQrAnnouncements, savedLegacyAnnouncement] =
+  const [employees, monthRows, leaveRows, holidayRows, auditRows, savedStart, officeLat, officeLon, officeRadius, savedShifts, savedQrMode, savedQrAnnouncements, savedLegacyAnnouncement, savedLockedMonths] =
     await Promise.all([
       db
         .prepare('SELECT owner_sub, name, picture, shift FROM employees ORDER BY name')
@@ -415,12 +536,13 @@ const buildTeamReport = async (
       getSetting(db, QR_MODE_KEY),
       getSetting(db, QR_ANNOUNCEMENTS_KEY),
       getSetting(db, QR_ANNOUNCEMENT_KEY),
+      getSetting(db, LOCKED_MONTHS_KEY),
     ])
 
   const candidate = savedStart ?? env.WORK_START_TIME ?? WORK_START_DEFAULT
   const workStart = TIME_PATTERN.test(candidate) ? candidate : WORK_START_DEFAULT
   const startMinutes = parseTime(workStart)
-  let shiftOverrides: Record<string, { start?: string; late?: number; forcedOut?: string | null; offOnHoly?: boolean }> = {}
+  let shiftOverrides: ShiftOverrides = {}
   if (savedShifts) {
     try {
       shiftOverrides = JSON.parse(savedShifts)
@@ -449,80 +571,10 @@ const buildTeamReport = async (
   const compareToToday = date.localeCompare(todayKey)
 
   const rows = monthRows.results
-  const shiftConfig = (shift: string | null) => {
-    const key = shift ?? 'standard'
-    if (key === 'standard')
-      return {
-        start: workStart,
-        late: 0,
-        forcedOut: null as string | null,
-        offOnHoly: true,
-        hasSchedule: true,
-      }
-    const fixed: Record<string, { start: string; late: number; forcedOut: string | null; offOnHoly: boolean; hasSchedule: boolean }> = {
-      back: { start: '05:30', late: 10, forcedOut: '12:00', offOnHoly: true, hasSchedule: true },
-      cashier_am: { start: '05:30', late: 10, forcedOut: '16:00', offOnHoly: false, hasSchedule: true },
-      cashier_pm: { start: '10:00', late: 10, forcedOut: '20:00', offOnHoly: true, hasSchedule: true },
-      cleaner: { start: '10:00', late: 10, forcedOut: '16:00', offOnHoly: true, hasSchedule: true },
-      manager: { start: '05:00', late: 60, forcedOut: '20:00', offOnHoly: true, hasSchedule: true },
-      owner: { start: '', late: 0, forcedOut: null, offOnHoly: false, hasSchedule: false },
-    }
-    const base = fixed[key] ?? fixed.manager!
-    const override = shiftOverrides[key]
-    if (!override) return base
-    return {
-      ...base,
-      start: typeof override.start === 'string' && TIME_PATTERN.test(override.start) ? override.start : base.start,
-      late: typeof override.late === 'number' && Number.isFinite(override.late) ? override.late : base.late,
-      forcedOut:
-        override.forcedOut === null
-          ? null
-          : typeof override.forcedOut === 'string' && TIME_PATTERN.test(override.forcedOut)
-            ? override.forcedOut
-            : base.forcedOut,
-      offOnHoly: typeof override.offOnHoly === 'boolean' ? override.offOnHoly : base.offOnHoly,
-    }
-  }
-  const capMinutes = (day: DaySummary, cfg: ReturnType<typeof shiftConfig>): number => {
-    if (!cfg.hasSchedule || !cfg.forcedOut) return day.minutes
-    const forcedMin = parseTime(cfg.forcedOut)
-    const dayStart = Date.parse(`${day.day}T00:00:00+07:00`)
-    const forcedTs = dayStart + forcedMin * 60_000
-    let totalMs = 0
-    let open: number | null = null
-    for (const r of [...day.records].sort((a, b) => a.at - b.at)) {
-      if (r.kind === 'in') {
-        if (open === null) open = r.at
-      } else if (open !== null) {
-        const out = Math.min(r.at, forcedTs)
-        if (out > open) totalMs += out - open
-        open = null
-      }
-    }
-    if (open !== null) {
-      const closeAt = Math.min(Date.now(), forcedTs)
-      if (closeAt > open) totalMs += closeAt - open
-    }
-    return Math.round(totalMs / 60_000)
-  }
-  const otMinutes = (day: DaySummary, cfg: ReturnType<typeof shiftConfig>): number => {
-    if (!cfg.hasSchedule || !cfg.forcedOut) return 0
-    const forcedMin = parseTime(cfg.forcedOut)
-    const dayStart = Date.parse(`${day.day}T00:00:00+07:00`)
-    const forcedTs = dayStart + forcedMin * 60_000
-    let totalMs = 0
-    let open: number | null = null
-    for (const r of [...day.records].sort((a, b) => a.at - b.at)) {
-      if (r.kind === 'in') {
-        if (open === null) open = r.at
-      } else if (open !== null) {
-        const start = Math.max(open, forcedTs)
-        if (r.at > start) totalMs += r.at - start
-        open = null
-      }
-    }
-    return Math.round(totalMs / 60_000)
-  }
+  const shiftConfig = (shift: string | null) =>
+    resolveShiftConfig(shift, workStart, shiftOverrides)
+  const capMinutes = cappedDayMinutes
+  const otMinutes = overtimeMinutes
   const monthDayKeys: string[] = []
   const lastDayNum = Number(lastDayOfMonth(month).slice(8, 10))
   for (let d = 1; d <= lastDayNum; d++)
@@ -617,6 +669,7 @@ const buildTeamReport = async (
       lon: officeLon ? Number(officeLon) : null,
       radius: officeRadius ? Number(officeRadius) : null,
     },
+    lockedMonths: parseLockedMonths(savedLockedMonths),
     members,
     totals: {
       staff: members.length,
@@ -753,13 +806,34 @@ export function createApp(authenticate: Authenticate = currentUser) {
       .bind(user.id, HISTORY_LIMIT)
       .all<AttendanceRow>()
     const rows = [...result.results].reverse()
-    const days = summarizeDays(rows)
-    const todayKey = dayKeyOf(Date.now())
-    const today = days.find((entry) => entry.day === todayKey) ?? emptyDay(todayKey)
+    const rawDays = summarizeDays(rows)
     const employee = await db
       .prepare('SELECT shift FROM employees WHERE owner_sub = ?')
       .bind(user.id)
       .first<{ shift: string | null }>()
+    const [savedShifts, savedStart, lockedMonths] = await Promise.all([
+      getSetting(db, 'shift_configs'),
+      getSetting(db, WORK_START_KEY),
+      readLockedMonths(db),
+    ])
+    let shiftOverrides: ShiftOverrides = {}
+    if (savedShifts) {
+      try {
+        shiftOverrides = JSON.parse(savedShifts)
+      } catch {
+        shiftOverrides = {}
+      }
+    }
+    const startCandidate = savedStart ?? c.env.WORK_START_TIME ?? WORK_START_DEFAULT
+    const workStart = TIME_PATTERN.test(startCandidate) ? startCandidate : WORK_START_DEFAULT
+    const cfg = resolveShiftConfig(employee?.shift ?? null, workStart, shiftOverrides)
+    const days = rawDays.map((entry) => ({
+      ...entry,
+      minutes: cappedDayMinutes(entry, cfg),
+      otMinutes: overtimeMinutes(entry, cfg),
+    }))
+    const todayKey = dayKeyOf(Date.now())
+    const today = days.find((entry) => entry.day === todayKey) ?? emptyDay(todayKey)
     const qr = await readQrSettings(db)
     const announcements = await readAnnouncements(db)
     const acked = await ackedAnnouncementIds(db, user.id)
@@ -794,6 +868,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
         ...item,
         acked: acked.has(`${item.id}:${item.updatedAt}`),
       })),
+      lockedMonths,
     }
   }
 
@@ -882,6 +957,8 @@ export function createApp(authenticate: Authenticate = currentUser) {
     }
     const parsed = readKind(body)
     if (!parsed) return c.json({ error: 'ข้อมูลลงเวลาไม่ถูกต้อง' }, 400)
+    if (await monthIsLocked(db, monthKeyOf(Date.now())))
+      return c.json({ error: 'เดือนนี้ถูกล็อกแล้ว ไม่สามารถลงเวลาได้' }, 423)
 
     let selectedBranchId: string | null = null
     // Geofence check against all configured branches (or the single office).
@@ -1155,6 +1232,8 @@ export function createApp(authenticate: Authenticate = currentUser) {
       typeof body.reason === 'string' ? body.reason.trim().slice(0, 200) : null
     const db = c.get('db')
     const user = c.get('user')
+    if (await monthIsLocked(db, String(body.day).slice(0, 7)))
+      return c.json({ error: 'เดือนนี้ถูกล็อกแล้ว ไม่สามารถขอลาได้' }, 423)
     await db
       .prepare(
         'INSERT INTO leave_requests (id, owner_sub, day, reason, status, created_at) VALUES (?, ?, ?, ?, ?, ?)',
@@ -1164,6 +1243,108 @@ export function createApp(authenticate: Authenticate = currentUser) {
     await upsertEmployee(db, user.id, user.name, user.picture)
     await insertAudit(db, user.id, 'leave_requested', `${body.day}`)
     return c.json({ ok: true })
+  })
+
+  /* ---------------------- correction requests (employee) -------------------- */
+
+  app.get('/api/attendance/correction-requests', async (c) => {
+    const denied = await guard(c, authenticate, 'auth')
+    if (denied) return denied
+    const user = c.get('user')
+    const db = c.get('db')
+    const result = await db
+      .prepare(
+        `SELECT id, record_id AS recordId, day, kind, at, note, reason, status,
+                created_at AS createdAt, decision_note AS decisionNote
+         FROM correction_requests WHERE owner_sub = ?
+         ORDER BY created_at DESC LIMIT 50`,
+      )
+      .bind(user.id)
+      .all<{
+        id: string
+        recordId: string | null
+        day: string
+        kind: string
+        at: number
+        note: string | null
+        reason: string
+        status: string
+        createdAt: number
+        decisionNote: string | null
+      }>()
+    return c.json(result.results)
+  })
+
+  app.post('/api/attendance/correction-requests', async (c) => {
+    const denied = await guard(c, authenticate, 'auth')
+    if (denied) return denied
+    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null
+    if (!body || typeof body !== 'object' || Array.isArray(body))
+      return c.json({ error: 'ข้อมูลคำขอแก้เวลาไม่ถูกต้อง' }, 400)
+    if (
+      Object.keys(body).some(
+        (key) => !['recordId', 'kind', 'at', 'note', 'reason'].includes(key),
+      )
+    )
+      return c.json({ error: 'ข้อมูลคำขอแก้เวลาไม่ถูกต้อง' }, 400)
+    if (body.kind !== 'in' && body.kind !== 'out')
+      return c.json({ error: 'ประเภทเวลาไม่ถูกต้อง' }, 400)
+    if (typeof body.at !== 'number' || !Number.isFinite(body.at))
+      return c.json({ error: 'เวลาไม่ถูกต้อง' }, 400)
+    const reason = typeof body.reason === 'string' ? body.reason.trim() : ''
+    if (!reason) return c.json({ error: 'กรุณาระบุเหตุผล' }, 400)
+    if (reason.length > 200) return c.json({ error: 'เหตุผลยาวเกิน 200 ตัวอักษร' }, 400)
+    if (
+      body.note !== undefined &&
+      body.note !== null &&
+      (typeof body.note !== 'string' || body.note.trim().length > NOTE_LIMIT)
+    )
+      return c.json({ error: 'หมายเหตุไม่ถูกต้อง' }, 400)
+    let note: string | null = null
+    if (typeof body.note === 'string' && body.note.trim()) note = body.note.trim()
+
+    const user = c.get('user')
+    const db = c.get('db')
+    const day = dayKeyOf(body.at)
+    if (await monthIsLocked(db, day.slice(0, 7)))
+      return c.json({ error: 'เดือนนี้ถูกล็อกแล้ว ไม่สามารถส่งคำขอแก้เวลาได้' }, 423)
+
+    let recordId: string | null = null
+    if (body.recordId !== undefined && body.recordId !== null) {
+      if (typeof body.recordId !== 'string')
+        return c.json({ error: 'รายการลงเวลาไม่ถูกต้อง' }, 400)
+      const record = await db
+        .prepare('SELECT id, owner_sub, day FROM attendance WHERE id = ?')
+        .bind(body.recordId)
+        .first<{ id: string; owner_sub: string; day: string }>()
+      if (!record || record.owner_sub !== user.id)
+        return c.json({ error: 'ไม่พบรายการลงเวลา' }, 404)
+      if (await monthIsLocked(db, record.day.slice(0, 7)))
+        return c.json({ error: 'เดือนนี้ถูกล็อกแล้ว ไม่สามารถส่งคำขอแก้เวลาได้' }, 423)
+      recordId = record.id
+    }
+
+    await db
+      .prepare(
+        `INSERT INTO correction_requests
+         (id, owner_sub, record_id, day, kind, at, note, reason, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+      )
+      .bind(
+        crypto.randomUUID(),
+        user.id,
+        recordId,
+        day,
+        body.kind,
+        body.at,
+        note,
+        reason,
+        Date.now(),
+      )
+      .run()
+    await upsertEmployee(db, user.id, user.name, user.picture)
+    await insertAudit(db, user.id, 'correction_requested', `${day} ${body.kind}@${body.at}`)
+    return c.json({ ok: true }, 201)
   })
 
   /* ------------------------------- team report ------------------------------ */
@@ -1239,6 +1420,8 @@ export function createApp(authenticate: Authenticate = currentUser) {
       return c.json({ error: 'ข้อมูลการลาไม่ถูกต้อง' }, 400)
 
     const db = c.get('db')
+    if (await monthIsLocked(db, record.day.slice(0, 7)))
+      return c.json({ error: 'เดือนนี้ถูกล็อกแล้ว ไม่สามารถเปลี่ยนสถานะลาได้' }, 423)
     const employee = await db
       .prepare('SELECT owner_sub FROM employees WHERE owner_sub = ?')
       .bind(record.memberId)
@@ -1348,10 +1531,12 @@ export function createApp(authenticate: Authenticate = currentUser) {
     const id = c.req.param('id')
     const db = c.get('db')
     const row = await db
-      .prepare('SELECT owner_sub FROM attendance WHERE id = ?')
+      .prepare('SELECT owner_sub, day FROM attendance WHERE id = ?')
       .bind(id)
-      .first<{ owner_sub: string }>()
+      .first<{ owner_sub: string; day: string }>()
     if (!row) return c.json({ error: 'ไม่พบรายการ' }, 404)
+    if (await monthIsLocked(db, row.day.slice(0, 7)))
+      return c.json({ error: 'เดือนนี้ถูกล็อกแล้ว ไม่สามารถลบรายการได้' }, 423)
     await db.prepare('DELETE FROM attendance WHERE id = ?').bind(id).run()
     await insertAudit(db, c.get('user').id, 'record_deleted', `${row.owner_sub} ${id}`)
     return c.json({ ok: true })
@@ -1394,6 +1579,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
       'officeRadius',
       'qrMode',
       'qrAnnouncements',
+      'lockedMonths',
     ])
     if (Object.keys(record).some((key) => !allowed.has(key)))
       return c.json({ error: 'ข้อมูลการตั้งค่าไม่ถูกต้อง' }, 400)
@@ -1475,6 +1661,19 @@ export function createApp(authenticate: Authenticate = currentUser) {
         items.map((item) => item.text).join(' | ').slice(0, 500) || null,
       )
     }
+    if (record.lockedMonths !== undefined) {
+      if (!Array.isArray(record.lockedMonths))
+        return c.json({ error: 'ข้อมูลเดือนที่ล็อกไม่ถูกต้อง' }, 400)
+      if (
+        record.lockedMonths.some(
+          (item) => typeof item !== 'string' || !isMonthKey(item),
+        )
+      )
+        return c.json({ error: 'ข้อมูลเดือนที่ล็อกไม่ถูกต้อง' }, 400)
+      const months = [...new Set(record.lockedMonths as string[])].sort()
+      await setSetting(db, LOCKED_MONTHS_KEY, JSON.stringify(months))
+      await insertAudit(db, user.id, 'locked_months_changed', months.join(', ') || null)
+    }
 
     return c.json({ ok: true })
   })
@@ -1486,6 +1685,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
     if (denied) return denied
     return c.json({
       ids: await readStoredManagerIds(c.get('db')),
+      viewerIds: await readStoredViewerIds(c.get('db')),
       envCount: managerIds(c.env).length,
     })
   })
@@ -1496,7 +1696,8 @@ export function createApp(authenticate: Authenticate = currentUser) {
     const body: unknown = await c.req.json().catch(() => null)
     if (!body || typeof body !== 'object' || Array.isArray(body))
       return c.json({ error: 'ข้อมูลไม่ถูกต้อง' }, 400)
-    const rawIds = (body as Record<string, unknown>).ids
+    const record = body as Record<string, unknown>
+    const rawIds = record.ids
     if (!Array.isArray(rawIds)) return c.json({ error: 'ข้อมูลไม่ถูกต้อง' }, 400)
     if (rawIds.length > 50) return c.json({ error: 'เพิ่มผู้จัดการได้ไม่เกิน 50 คน' }, 400)
     const ids: string[] = []
@@ -1507,6 +1708,27 @@ export function createApp(authenticate: Authenticate = currentUser) {
         return c.json({ error: 'LINE ID ไม่ถูกต้อง (ต้องเป็นตัวอักษรหรือตัวเลข ไม่มีช่องว่าง)' }, 400)
       if (!ids.includes(id)) ids.push(id)
     }
+
+    let viewerIds: string[] | null = null
+    if (record.viewerIds !== undefined) {
+      if (!Array.isArray(record.viewerIds))
+        return c.json({ error: 'ข้อมูลผู้ดูไม่ถูกต้อง' }, 400)
+      if (record.viewerIds.length > 50)
+        return c.json({ error: 'เพิ่มผู้ดูได้ไม่เกิน 50 คน' }, 400)
+      const viewers: string[] = []
+      for (const raw of record.viewerIds) {
+        if (typeof raw !== 'string') return c.json({ error: 'LINE ID ไม่ถูกต้อง' }, 400)
+        const id = raw.trim()
+        if (!/^[A-Za-z0-9._-]{4,64}$/.test(id))
+          return c.json(
+            { error: 'LINE ID ไม่ถูกต้อง (ต้องเป็นตัวอักษรหรือตัวเลข ไม่มีช่องว่าง)' },
+            400,
+          )
+        if (!ids.includes(id) && !viewers.includes(id)) viewers.push(id)
+      }
+      viewerIds = viewers
+    }
+
     const db = c.get('db')
     await setSetting(db, MANAGER_IDS_KEY, JSON.stringify(ids))
     await insertAudit(
@@ -1515,7 +1737,19 @@ export function createApp(authenticate: Authenticate = currentUser) {
       'manager_ids_changed',
       ids.join(', ').slice(0, 500) || null,
     )
-    return c.json({ ids })
+    if (viewerIds !== null) {
+      await setSetting(db, VIEWER_IDS_KEY, JSON.stringify(viewerIds))
+      await insertAudit(
+        db,
+        c.get('user').id,
+        'viewer_ids_changed',
+        viewerIds.join(', ').slice(0, 500) || null,
+      )
+    }
+    return c.json({
+      ids,
+      viewerIds: viewerIds ?? (await readStoredViewerIds(db)),
+    })
   })
 
   /* --------------------------- Branches (manager) --------------------------- */
@@ -1598,6 +1832,15 @@ export function createApp(authenticate: Authenticate = currentUser) {
       .bind(id)
       .first<{ id: string; owner_sub: string; kind: string; at: number; day: string; note: string | null }>()
     if (!existing) return c.json({ error: 'ไม่พบรายการ' }, 404)
+    const targetMonth =
+      typeof record.at === 'number' && Number.isFinite(record.at)
+        ? dayKeyOf(record.at).slice(0, 7)
+        : existing.day.slice(0, 7)
+    if (
+      (await monthIsLocked(db, existing.day.slice(0, 7))) ||
+      (await monthIsLocked(db, targetMonth))
+    )
+      return c.json({ error: 'เดือนนี้ถูกล็อกแล้ว ไม่สามารถแก้ไขเวลาได้' }, 423)
     const reason = typeof record.reason === 'string' ? record.reason.trim() : ''
     if (!reason) return c.json({ error: 'กรุณาระบุเหตุผล' }, 400)
     if (reason.length > 200) return c.json({ error: 'เหตุผลยาวเกิน 200 ตัวอักษร' }, 400)
@@ -1910,6 +2153,8 @@ export function createApp(authenticate: Authenticate = currentUser) {
     if (!row) return c.json({ error: 'ไม่พบคำขอ' }, 404)
     if (row.status !== 'pending')
       return c.json({ error: 'คำขอนี้ตัดสินแล้ว' }, 409)
+    if (await monthIsLocked(db, row.day.slice(0, 7)))
+      return c.json({ error: 'เดือนนี้ถูกล็อกแล้ว ไม่สามารถอนุมัติคำขอลาได้' }, 423)
     const status = body.approve ? 'approved' : 'rejected'
     await db
       .prepare(
@@ -1926,6 +2171,127 @@ export function createApp(authenticate: Authenticate = currentUser) {
         .run()
     }
     await insertAudit(db, user.id, `leave_${status}`, `${row.owner_sub} ${row.day}`)
+    return c.json({ ok: true })
+  })
+
+  /* ----------------------- correction requests (manager) -------------------- */
+
+  app.get('/api/team/correction-requests', async (c) => {
+    const denied = await guard(c, authenticate, 'admin')
+    if (denied) return denied
+    const db = c.get('db')
+    const result = await db
+      .prepare(
+        `SELECT cr.id, cr.owner_sub AS ownerSub, cr.record_id AS recordId, cr.day,
+                cr.kind, cr.at, cr.note, cr.reason, cr.status,
+                cr.created_at AS createdAt, cr.decision_note AS decisionNote,
+                e.name AS name, e.picture AS picture,
+                a.kind AS oldKind, a.at AS oldAt, a.note AS oldNote
+         FROM correction_requests cr
+         LEFT JOIN employees e ON e.owner_sub = cr.owner_sub
+         LEFT JOIN attendance a ON a.id = cr.record_id
+         ORDER BY cr.created_at DESC LIMIT 50`,
+      )
+      .all<{
+        id: string
+        ownerSub: string
+        recordId: string | null
+        day: string
+        kind: string
+        at: number
+        note: string | null
+        reason: string
+        status: string
+        createdAt: number
+        decisionNote: string | null
+        name: string | null
+        picture: string | null
+        oldKind: string | null
+        oldAt: number | null
+        oldNote: string | null
+      }>()
+    return c.json({ requests: result.results })
+  })
+
+  app.post('/api/team/correction-request/decide', async (c) => {
+    const denied = await guard(c, authenticate, 'admin')
+    if (denied) return denied
+    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null
+    if (!body || typeof body.id !== 'string' || typeof body.approve !== 'boolean')
+      return c.json({ error: 'ข้อมูลการตัดสินไม่ถูกต้อง' }, 400)
+    const note =
+      typeof body.note === 'string' ? body.note.trim().slice(0, 200) : null
+    const db = c.get('db')
+    const user = c.get('user')
+    const row = await db
+      .prepare(
+        `SELECT owner_sub, record_id, day, kind, at, note, reason, status
+         FROM correction_requests WHERE id = ?`,
+      )
+      .bind(body.id)
+      .first<{
+        owner_sub: string
+        record_id: string | null
+        day: string
+        kind: string
+        at: number
+        note: string | null
+        reason: string
+        status: string
+      }>()
+    if (!row) return c.json({ error: 'ไม่พบคำขอ' }, 404)
+    if (row.status !== 'pending')
+      return c.json({ error: 'คำขอนี้ตัดสินแล้ว' }, 409)
+    const targetDay = dayKeyOf(row.at)
+    if (
+      (await monthIsLocked(db, row.day.slice(0, 7))) ||
+      (await monthIsLocked(db, targetDay.slice(0, 7)))
+    )
+      return c.json({ error: 'เดือนนี้ถูกล็อกแล้ว ไม่สามารถอนุมัติคำขอแก้เวลาได้' }, 423)
+
+    if (body.approve) {
+      if (row.record_id) {
+        const existing = await db
+          .prepare('SELECT id, owner_sub FROM attendance WHERE id = ?')
+          .bind(row.record_id)
+          .first<{ id: string; owner_sub: string }>()
+        if (!existing || existing.owner_sub !== row.owner_sub)
+          return c.json({ error: 'รายการลงเวลาที่ขอนี้ชี้ไปไม่มีอยู่แล้ว' }, 409)
+        await db
+          .prepare('UPDATE attendance SET kind = ?, at = ?, day = ?, note = ? WHERE id = ?')
+          .bind(row.kind, row.at, targetDay, row.note, row.record_id)
+          .run()
+      } else {
+        await db
+          .prepare(
+            'INSERT INTO attendance (id, owner_sub, kind, at, day, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          )
+          .bind(
+            crypto.randomUUID(),
+            row.owner_sub,
+            row.kind,
+            row.at,
+            targetDay,
+            row.note,
+            Date.now(),
+          )
+          .run()
+      }
+    }
+
+    const status = body.approve ? 'approved' : 'rejected'
+    await db
+      .prepare(
+        'UPDATE correction_requests SET status = ?, decided_by = ?, decided_at = ?, decision_note = ? WHERE id = ?',
+      )
+      .bind(status, user.id, Date.now(), note, body.id)
+      .run()
+    await insertAudit(
+      db,
+      user.id,
+      `correction_${status}`,
+      `${row.owner_sub} ${row.day} ${row.kind}@${row.at}`.slice(0, 500),
+    )
     return c.json({ ok: true })
   })
 

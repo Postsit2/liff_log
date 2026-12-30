@@ -777,3 +777,311 @@ test('QR check-in needs a fresh manager QR; auto mode skips it before 06:00 only
     ).status,
   ).toBe(201)
 })
+
+test('employees can request time corrections and managers approve them', async () => {
+  const bossEnv = { ...env, MANAGER_LINE_IDS: 'boss' }
+  const asBoss = (path: string, method = 'GET', body?: unknown) =>
+    app.request(
+      `https://app.example.test${path}`,
+      {
+        method,
+        headers: { 'test-user': 'boss', 'Content-Type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      },
+      bossEnv,
+    )
+  const asFrank = (path: string, method = 'GET', body?: unknown) =>
+    app.request(
+      `https://app.example.test${path}`,
+      {
+        method,
+        headers: { 'test-user': 'frank', 'Content-Type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      },
+      env,
+    )
+
+  expect(
+    (
+      await asFrank('/api/attendance', 'POST', {
+        kind: 'in',
+        noCamera: true,
+        lat: 13.7563,
+        lon: 100.5018,
+      })
+    ).status,
+  ).toBe(201)
+  const ended = await asFrank('/api/attendance', 'POST', { kind: 'out' })
+  expect(ended.status).toBe(201)
+  const state = (await ended.json()) as State
+  const out = (state.today.records as { id: string; kind: string; at: number }[]).find(
+    (record) => record.kind === 'out',
+  )!
+  const newAt = out.at - 3_600_000
+
+  const requested = await asFrank('/api/attendance/correction-requests', 'POST', {
+    recordId: out.id,
+    kind: 'out',
+    at: newAt,
+    note: 'แก้ไขแล้ว',
+    reason: 'ลงเวลาออกผิด',
+  })
+  expect(requested.status).toBe(201)
+
+  const own = (await (await asFrank('/api/attendance/correction-requests')).json()) as {
+    id: string
+    recordId: string | null
+    status: string
+  }[]
+  const editRequest = own.find((item) => item.recordId === out.id)!
+  expect(editRequest.status).toBe('pending')
+
+  const managerList = (await (await asBoss('/api/team/correction-requests')).json()) as {
+    requests: { id: string; oldAt: number | null; reason: string }[]
+  }
+  expect(managerList.requests.some((item) => item.id === editRequest.id)).toBe(true)
+  expect(managerList.requests.find((item) => item.id === editRequest.id)?.oldAt).toBe(out.at)
+
+  expect(
+    (
+      await asBoss('/api/team/correction-request/decide', 'POST', {
+        id: editRequest.id,
+        approve: true,
+      })
+    ).status,
+  ).toBe(200)
+  const afterEdit = (await (await asFrank('/api/attendance')).json()) as {
+    today: { records: { kind: string; at: number; note?: string }[] }
+  }
+  expect(
+    afterEdit.today.records.some(
+      (record) => record.kind === 'out' && record.at === newAt && record.note === 'แก้ไขแล้ว',
+    ),
+  ).toBe(true)
+  expect(
+    (
+      await asBoss('/api/team/correction-request/decide', 'POST', {
+        id: editRequest.id,
+        approve: true,
+      })
+    ).status,
+  ).toBe(409)
+
+  const addAt = Date.parse('2030-02-01T09:00:00+07:00')
+  expect(
+    (
+      await asFrank('/api/attendance/correction-requests', 'POST', {
+        kind: 'in',
+        at: addAt,
+        reason: 'ลืมลงเวลาเข้า',
+      })
+    ).status,
+  ).toBe(201)
+  const ownAfterAdd = (await (await asFrank('/api/attendance/correction-requests')).json()) as {
+    id: string
+    recordId: string | null
+  }[]
+  const addRequest = ownAfterAdd.find((item) => item.recordId === null)!
+  expect(
+    (
+      await asBoss('/api/team/correction-request/decide', 'POST', {
+        id: addRequest.id,
+        approve: true,
+      })
+    ).status,
+  ).toBe(200)
+  const report = (await (
+    await asBoss('/api/team?date=2030-02-01&month=2030-02')
+  ).json()) as { members: { id: string; day: { inAt: number | null } }[] }
+  expect(report.members.find((member) => member.id === 'frank')?.day.inAt).toBe(addAt)
+})
+
+test('locked months block edits, deletions, leave changes and correction requests', async () => {
+  const bossEnv = { ...env, MANAGER_LINE_IDS: 'boss' }
+  const asBoss = (path: string, method = 'GET', body?: unknown) =>
+    app.request(
+      `https://app.example.test${path}`,
+      {
+        method,
+        headers: { 'test-user': 'boss', 'Content-Type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      },
+      bossEnv,
+    )
+  const asLockUser = (path: string, method = 'GET', body?: unknown) =>
+    app.request(
+      `https://app.example.test${path}`,
+      {
+        method,
+        headers: { 'test-user': 'lockuser', 'Content-Type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      },
+      env,
+    )
+  const at = Date.parse('2030-01-10T09:00:00+07:00')
+  const recordId = 'lock-test-record'
+  await env.DB!.prepare(
+    'INSERT OR REPLACE INTO employees (owner_sub, name, updated_at) VALUES (?, ?, ?)',
+  )
+    .bind('lockuser', 'Lock User', Date.now())
+    .run()
+  await env.DB!.prepare(
+    'INSERT OR REPLACE INTO attendance (id, owner_sub, kind, at, day, note, created_at) VALUES (?, ?, ?, ?, ?, NULL, ?)',
+  )
+    .bind(recordId, 'lockuser', 'in', at, '2030-01-10', at)
+    .run()
+
+  expect(
+    (await asBoss('/api/team/settings', 'PUT', { lockedMonths: ['bad-month'] })).status,
+  ).toBe(400)
+  expect(
+    (await asBoss('/api/team/settings', 'PUT', { lockedMonths: ['2030-01'] })).status,
+  ).toBe(200)
+  const report = (await (
+    await asBoss('/api/team?date=2030-01-10&month=2030-01')
+  ).json()) as { lockedMonths: string[] }
+  expect(report.lockedMonths).toEqual(['2030-01'])
+
+  expect(
+    (
+      await asBoss(`/api/team/attendance/${recordId}`, 'PUT', {
+        kind: 'in',
+        at: at + 60_000,
+        reason: 'test',
+      })
+    ).status,
+  ).toBe(423)
+  expect((await asBoss(`/api/team/record/${recordId}`, 'DELETE')).status).toBe(423)
+  expect(
+    (
+      await asBoss('/api/team/leave', 'POST', {
+        memberId: 'lockuser',
+        day: '2030-01-10',
+        leave: true,
+      })
+    ).status,
+  ).toBe(423)
+  expect(
+    (
+      await asLockUser('/api/attendance/correction-requests', 'POST', {
+        kind: 'out',
+        at: Date.parse('2030-01-10T18:00:00+07:00'),
+        reason: 'test',
+      })
+    ).status,
+  ).toBe(423)
+
+  expect(
+    (await asBoss('/api/team/settings', 'PUT', { lockedMonths: [] })).status,
+  ).toBe(200)
+  expect(
+    (
+      await asBoss(`/api/team/attendance/${recordId}`, 'PUT', {
+        kind: 'in',
+        at: at + 60_000,
+        reason: 'test หลังปลดล็อก',
+      })
+    ).status,
+  ).toBe(200)
+})
+
+test('permissions come from LINE ID lists, not employee shift', async () => {
+  const bossEnv = { ...env, MANAGER_LINE_IDS: 'boss' }
+  const asBoss = (path: string, method = 'GET', body?: unknown) =>
+    app.request(
+      `https://app.example.test${path}`,
+      {
+        method,
+        headers: { 'test-user': 'boss', 'Content-Type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      },
+      bossEnv,
+    )
+  const asUser = (user: string, path: string, method = 'GET', body?: unknown) =>
+    app.request(
+      `https://app.example.test${path}`,
+      {
+        method,
+        headers: { 'test-user': user, 'Content-Type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      },
+      env,
+    )
+  const sessionFor = async (user: string) =>
+    (await (await asUser(user, '/api/session')).json()) as {
+      canManage: boolean
+      canViewTeam: boolean
+    }
+
+  for (const [id, shift] of [
+    ['shiftowner', 'owner'],
+    ['shiftmanager', 'manager'],
+    ['idmanager', 'standard'],
+  ] as const) {
+    await env.DB!.prepare(
+      'INSERT OR REPLACE INTO employees (owner_sub, name, shift, is_new, updated_at) VALUES (?, ?, ?, 0, ?)',
+    )
+      .bind(id, id, shift, Date.now())
+      .run()
+  }
+
+  expect(await sessionFor('shiftowner')).toMatchObject({
+    canManage: false,
+    canViewTeam: false,
+  })
+  expect(await sessionFor('shiftmanager')).toMatchObject({
+    canManage: false,
+    canViewTeam: false,
+  })
+
+  expect(
+    (
+      await asBoss('/api/admin/manager-ids', 'PUT', {
+        ids: ['boss'],
+        viewerIds: ['shiftmanager'],
+      })
+    ).status,
+  ).toBe(200)
+  expect(await sessionFor('shiftmanager')).toMatchObject({
+    canManage: false,
+    canViewTeam: true,
+  })
+  expect((await asUser('shiftmanager', '/api/team')).status).toBe(200)
+  expect(
+    (
+      await asUser('shiftmanager', '/api/team/settings', 'PUT', { workStart: '08:00' })
+    ).status,
+  ).toBe(403)
+
+  const saved = await asBoss('/api/admin/manager-ids', 'PUT', {
+    ids: ['boss', 'idmanager'],
+    viewerIds: ['shiftmanager', 'shiftowner', 'idmanager'],
+  })
+  expect(saved.status).toBe(200)
+  expect((await saved.json()) as unknown).toMatchObject({
+    ids: ['boss', 'idmanager'],
+    viewerIds: ['shiftmanager', 'shiftowner'],
+  })
+  expect(await sessionFor('idmanager')).toMatchObject({
+    canManage: true,
+    canViewTeam: true,
+  })
+
+  expect(
+    (
+      await asBoss('/api/admin/manager-ids', 'PUT', {
+        ids: ['boss'],
+        viewerIds: ['bad id with space'],
+      })
+    ).status,
+  ).toBe(400)
+
+  expect(
+    (
+      await asBoss('/api/admin/manager-ids', 'PUT', {
+        ids: [],
+        viewerIds: [],
+      })
+    ).status,
+  ).toBe(200)
+})

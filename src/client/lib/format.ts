@@ -66,6 +66,14 @@ export function duration(minutes: number): string {
   return rest === 0 ? `${hours} ชม.` : `${hours} ชม. ${rest} น.`
 }
 
+/** Bangkok date-time value for <input type="datetime-local">. */
+export const inputDateTime = (at: number): string =>
+  new Date(at + 7 * 60 * 60 * 1000).toISOString().slice(0, 16)
+
+/** Parses a Bangkok date-time value from <input type="datetime-local">. */
+export const parseInputDateTime = (value: string): number =>
+  Date.parse(`${value}:00+07:00`)
+
 export const messageOf = (error: unknown): string =>
   error instanceof Error && error.message
     ? error.message

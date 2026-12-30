@@ -115,6 +115,23 @@ const schema = [
     decision_note TEXT
   )`,
   `CREATE INDEX IF NOT EXISTS leave_requests_status ON leave_requests(status, created_at)`,
+  `CREATE TABLE IF NOT EXISTS correction_requests (
+    id TEXT PRIMARY KEY,
+    owner_sub TEXT NOT NULL,
+    record_id TEXT,
+    day TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    note TEXT,
+    reason TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    decided_by TEXT,
+    decided_at INTEGER,
+    decision_note TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS correction_requests_status ON correction_requests(status, created_at)`,
+  `CREATE INDEX IF NOT EXISTS correction_requests_owner ON correction_requests(owner_sub, created_at DESC)`,
   `CREATE TABLE IF NOT EXISTS qr_codes (
     token TEXT PRIMARY KEY,
     created_by TEXT NOT NULL,

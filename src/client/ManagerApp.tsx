@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 import type {
   AttendanceStatus,
+  CorrectionRequest,
   QrAnnouncement,
   Session,
   TeamMember,
@@ -31,6 +32,11 @@ import {
   saveShiftConfigs,
   updateHoliday,
   getLeaveRequests,
+  getCorrectionRequests,
+  decideCorrectionRequest,
+  saveLockedMonths,
+  getManagerIds,
+  saveManagerIds,
   getSession,
   getTeamReport,
   getBranches,
@@ -59,14 +65,22 @@ import {
   clockTime,
   dayTitle,
   duration,
+  inputDateTime,
   messageOf,
   monthTitle,
+  parseInputDateTime,
   todayKey,
 } from './lib/format'
 import { downloadReportPdf } from './lib/pdf'
 
 const COLUMNS =
   'grid-cols-[1.7fr_0.85fr_1fr] sm:grid-cols-[1.45fr_0.6fr_0.6fr_0.95fr_0.8fr_0.9fr]'
+
+const splitLineIds = (value: string): string[] =>
+  value
+    .split(/[\s,]+/)
+    .map((item) => item.trim())
+    .filter(Boolean)
 
 const STATUS_META: Record<
   AttendanceStatus,
@@ -450,6 +464,209 @@ function SummaryCard({
       <p className="mt-2 text-[10.5px] font-semibold text-slate-400">{label}</p>
       <p className="mt-0.5 text-[14px] font-extrabold text-slate-900 tabular-nums">{value}</p>
     </div>
+  )
+}
+
+function PermissionsSection({
+  managerIds,
+  viewerIds,
+  envCount,
+  managerInput,
+  viewerInput,
+  setManagerInput,
+  setViewerInput,
+  saving,
+  onAddManager,
+  onAddViewer,
+  onRemoveManager,
+  onRemoveViewer,
+}: {
+  managerIds: string[]
+  viewerIds: string[]
+  envCount: number
+  managerInput: string
+  viewerInput: string
+  setManagerInput: (value: string) => void
+  setViewerInput: (value: string) => void
+  saving: boolean
+  onAddManager: () => void
+  onAddViewer: () => void
+  onRemoveManager: (id: string) => void
+  onRemoveViewer: (id: string) => void
+}) {
+  const list = (
+    ids: string[],
+    tone: 'manager' | 'viewer',
+    onRemove: (id: string) => void,
+    emptyText: string,
+  ) =>
+    ids.length === 0 ? (
+      <p className="mt-2 rounded-xl border border-dashed border-slate-200 px-3 py-3 text-[11px] text-slate-400">
+        {emptyText}
+      </p>
+    ) : (
+      <ul className="mt-2 space-y-1.5">
+        {ids.map((id) => (
+          <li
+            key={id}
+            className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-1.5 text-[11px] font-semibold text-slate-600"
+          >
+            <span className="min-w-0 break-all">{id}</span>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => onRemove(id)}
+              className={
+                tone === 'manager'
+                  ? 'shrink-0 rounded-lg border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-600 disabled:opacity-50'
+                  : 'shrink-0 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-bold text-slate-500 disabled:opacity-50'
+              }
+            >
+              ลบ
+            </button>
+          </li>
+        ))}
+      </ul>
+    )
+
+  return (
+    <section className="mt-3 rounded-[26px] border border-white bg-white/90 p-4 shadow-[0_20px_50px_-44px_rgba(15,23,42,0.4)]">
+      <h2 className="text-[13px] font-extrabold text-slate-800">สิทธิ์ผู้ใช้งาน (LINE ID)</h2>
+      <p className="mt-1 text-[11px] font-medium text-slate-400">
+        กำหนดสิทธิ์ด้วย LINE ID แทนกะ: ผู้จัดการดูและจัดการได้ ผู้ดูดูอย่างเดียว มีผลทันทีไม่ต้อง deploy ใหม่
+      </p>
+      <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="rounded-2xl border border-slate-100 bg-white p-3">
+          <h3 className="text-[12px] font-extrabold text-slate-700">ผู้จัดการ (ดูและจัดการได้)</h3>
+          {list(managerIds, 'manager', onRemoveManager, 'ยังไม่มีผู้จัดการที่เพิ่มจากหน้านี้')}
+          <div className="mt-2 flex gap-2">
+            <input
+              type="text"
+              value={managerInput}
+              onChange={(event) => setManagerInput(event.target.value)}
+              placeholder="LINE user id (ขึ้นต้นด้วย U)"
+              className="h-9 min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 text-[12px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
+            />
+            <button
+              type="button"
+              disabled={saving || !managerInput.trim()}
+              onClick={onAddManager}
+              className="h-9 shrink-0 rounded-xl bg-[#06C755] px-3 text-[11px] font-bold text-white transition hover:bg-[#05b34c] disabled:opacity-60"
+            >
+              {saving ? '…' : 'เพิ่ม'}
+            </button>
+          </div>
+          {envCount > 0 && (
+            <p className="mt-2 text-[10.5px] font-medium text-slate-400">
+              มีผู้จัดการจากค่าตั้งระบบ (MANAGER_LINE_IDS) อีก {envCount} คน
+            </p>
+          )}
+        </div>
+        <div className="rounded-2xl border border-slate-100 bg-white p-3">
+          <h3 className="text-[12px] font-extrabold text-slate-700">ผู้ดู (ดูอย่างเดียว)</h3>
+          {list(viewerIds, 'viewer', onRemoveViewer, 'ยังไม่มีผู้ดู')}
+          <div className="mt-2 flex gap-2">
+            <input
+              type="text"
+              value={viewerInput}
+              onChange={(event) => setViewerInput(event.target.value)}
+              placeholder="LINE user id (ขึ้นต้นด้วย U)"
+              className="h-9 min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 text-[12px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
+            />
+            <button
+              type="button"
+              disabled={saving || !viewerInput.trim()}
+              onClick={onAddViewer}
+              className="h-9 shrink-0 rounded-xl bg-slate-700 px-3 text-[11px] font-bold text-white transition hover:bg-slate-800 disabled:opacity-60"
+            >
+              {saving ? '…' : 'เพิ่ม'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+  )
+}
+
+function CorrectionRequestsSection({
+  requests,
+  locked,
+  onApprove,
+  onReject,
+}: {
+  requests: CorrectionRequest[]
+  locked: boolean
+  onApprove: (id: string) => void
+  onReject: (id: string) => void
+}) {
+  return (
+    <section className="mt-3 rounded-[26px] border border-white bg-white/90 p-4 shadow-[0_20px_50px_-44px_rgba(15,23,42,0.4)]">
+      <h2 className="text-[13px] font-extrabold text-slate-800">คำขอแก้เวลาลงเวลา</h2>
+      {requests.length === 0 ? (
+        <p className="mt-2 text-[11px] text-slate-400">ไม่มีคำขอ</p>
+      ) : (
+        <ul className="mt-2 space-y-2">
+          {requests.map((r) => (
+            <li key={r.id} className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+              <span className="flex items-center gap-2">
+                {r.picture ? (
+                  <img src={r.picture} alt={r.name ?? r.id} className="size-6 shrink-0 rounded-lg object-cover ring-1 ring-slate-100" />
+                ) : (
+                  <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-[9px] font-extrabold text-slate-500">
+                    {(r.name ?? r.id).slice(0, 1).toUpperCase()}
+                  </span>
+                )}
+                <span>
+                  <span className="font-bold text-slate-700">{r.name ?? r.id}</span> · {r.day}{' '}
+                  {r.recordId && r.oldAt ? (
+                    <span className="tabular-nums">
+                      {r.oldKind === 'in' ? 'เข้า' : 'ออก'} {clockTime(r.oldAt)} → {r.kind === 'in' ? 'เข้า' : 'ออก'} {clockTime(r.at)}
+                    </span>
+                  ) : (
+                    <span className="tabular-nums">
+                      เพิ่ม{r.kind === 'in' ? 'เวลาเข้า' : 'เวลาออก'} {clockTime(r.at)}
+                    </span>
+                  )}
+                  {r.reason && <span className="block text-[10px] text-slate-500">เหตุผล: {r.reason}</span>}
+                  {r.status === 'approved' && (
+                    <span className="ml-1 rounded-full bg-emerald-50 px-1.5 py-0.5 text-[9px] font-bold text-emerald-600">อนุมัติแล้ว</span>
+                  )}
+                  {r.status === 'rejected' && (
+                    <span className="ml-1 rounded-full bg-rose-50 px-1.5 py-0.5 text-[9px] font-bold text-rose-600">ไม่อนุมัติ</span>
+                  )}
+                  {r.status === 'pending' && (
+                    <span className="ml-1 rounded-full bg-amber-50 px-1.5 py-0.5 text-[9px] font-bold text-amber-600">รออนุมัติ</span>
+                  )}
+                  {r.status === 'rejected' && r.decisionNote && (
+                    <span className="block text-[10px] text-rose-500">เหตุผล: {r.decisionNote}</span>
+                  )}
+                </span>
+              </span>
+              {r.status === 'pending' && (
+                <div className="flex gap-1">
+                  <button
+                    type="button"
+                    disabled={locked}
+                    onClick={() => onApprove(r.id)}
+                    className="rounded-lg bg-emerald-500 px-2 py-0.5 text-[10px] font-bold text-white disabled:opacity-50"
+                  >
+                    อนุมัติ
+                  </button>
+                  <button
+                    type="button"
+                    disabled={locked}
+                    onClick={() => onReject(r.id)}
+                    className="rounded-lg bg-rose-500 px-2 py-0.5 text-[10px] font-bold text-white disabled:opacity-50"
+                  >
+                    ปฏิเสธ
+                  </button>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   )
 }
 
@@ -910,6 +1127,14 @@ export function ManagerApp() {
       picture: string | null
     }[]
   >([])
+  const [corrections, setCorrections] = useState<CorrectionRequest[]>([])
+  const [savingLock, setSavingLock] = useState(false)
+  const [managerIds, setManagerIds] = useState<string[]>([])
+  const [viewerIds, setViewerIds] = useState<string[]>([])
+  const [managerEnvCount, setManagerEnvCount] = useState(0)
+  const [managerInput, setManagerInput] = useState('')
+  const [viewerInput, setViewerInput] = useState('')
+  const [savingPermissions, setSavingPermissions] = useState(false)
   const [holidayInput, setHolidayInput] = useState('')
   const [holidayNote, setHolidayNote] = useState('')
   const [now, setNow] = useState(() => Date.now())
@@ -980,6 +1205,19 @@ export function ManagerApp() {
         }
         try {
           setLeaveRequests(await getLeaveRequests(token))
+        } catch {
+          // ignore
+        }
+        try {
+          setCorrections(await getCorrectionRequests(token))
+        } catch {
+          // ignore
+        }
+        try {
+          const access = await getManagerIds(token)
+          setManagerIds(access.ids)
+          setViewerIds(access.viewerIds ?? [])
+          setManagerEnvCount(access.envCount)
         } catch {
           // ignore
         }
@@ -1140,10 +1378,68 @@ export function ManagerApp() {
     }
   }, [token, trendMonth])
 
+  const monthLocked = Boolean(report?.lockedMonths?.includes(month))
+
+  const toggleMonthLock = useCallback(async () => {
+    if (savingLock) return
+    if (
+      !monthLocked &&
+      !window.confirm(`ล็อกงวดเดือน ${monthTitle(month)}? หลังล็อกจะแก้ไขหรือลบเวลาในเดือนนี้ไม่ได้`)
+    )
+      return
+    setSavingLock(true)
+    setError(null)
+    try {
+      const current = report?.lockedMonths ?? []
+      const next = monthLocked
+        ? current.filter((item) => item !== month)
+        : [...current, month]
+      await saveLockedMonths(token, next)
+      await load()
+    } catch (caught) {
+      setError(messageOf(caught))
+    } finally {
+      setSavingLock(false)
+    }
+  }, [savingLock, monthLocked, report, month, token, load])
+
+  const savePermissions = useCallback(
+    async (nextManagers: string[], nextViewers: string[]) => {
+      if (savingPermissions) return
+      setSavingPermissions(true)
+      setError(null)
+      try {
+        const saved = await saveManagerIds(token, nextManagers, nextViewers)
+        setManagerIds(saved.ids)
+        setViewerIds(saved.viewerIds ?? nextViewers)
+        setManagerInput('')
+        setViewerInput('')
+        await load()
+      } catch (caught) {
+        setError(messageOf(caught))
+      } finally {
+        setSavingPermissions(false)
+      }
+    },
+    [savingPermissions, token, load],
+  )
+
+  const addManager = useCallback(() => {
+    const ids = splitLineIds(managerInput)
+    if (!ids.length) return
+    void savePermissions([...new Set([...managerIds, ...ids])], viewerIds)
+  }, [managerInput, managerIds, viewerIds, savePermissions])
+
+  const addViewer = useCallback(() => {
+    const ids = splitLineIds(viewerInput)
+    if (!ids.length) return
+    void savePermissions(managerIds, [...new Set([...viewerIds, ...ids])])
+  }, [viewerInput, managerIds, viewerIds, savePermissions])
+
   const openEditRecord = useCallback((record: AttendanceRecord) => {
     setEditingRecord(record)
     setEditKind(record.kind === 'out' ? 'out' : 'in')
-    setEditAt(new Date(record.at).toISOString().slice(0, 16))
+    setEditAt(inputDateTime(record.at))
     setEditNote(record.note ?? '')
     setEditReason('')
     setError(null)
@@ -1161,7 +1457,7 @@ export function ManagerApp() {
       setError('กรุณาระบุเหตุผล')
       return
     }
-    const at = Date.parse(editAt)
+    const at = parseInputDateTime(editAt)
     if (!Number.isFinite(at)) {
       setError('เวลาไม่ถูกต้อง')
       return
@@ -1578,6 +1874,53 @@ export function ManagerApp() {
               </p>
             )}
 
+            <section className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-[26px] border border-white bg-white/90 p-4 shadow-[0_20px_50px_-44px_rgba(15,23,42,0.4)]">
+              <div>
+                <h2 className="text-[13px] font-extrabold text-slate-800">
+                  งวดเดือน {monthTitle(month)}{' '}
+                  {monthLocked ? (
+                    <span className="ml-1 rounded-full bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-600">ล็อกแล้ว</span>
+                  ) : (
+                    <span className="ml-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-600">เปิดอยู่</span>
+                  )}
+                </h2>
+                <p className="mt-1 text-[11px] font-medium text-slate-400">
+                  เมื่อล็อกแล้วจะแก้ไข/ลบเวลา ลงเวลา เปลี่นสถานะลา หรืออนุมัติคำขอในเดือนนี้ไม่ได้
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={savingLock}
+                onClick={() => void toggleMonthLock()}
+                className={`h-9 rounded-xl px-3 text-[11.5px] font-bold text-white transition disabled:opacity-60 ${
+                  monthLocked ? 'bg-slate-700 hover:bg-slate-800' : 'bg-rose-500 hover:bg-rose-600'
+                }`}
+              >
+                {savingLock ? 'กำลังบันทึก…' : monthLocked ? 'ปลดล็อกเดือนนี้' : 'ล็อกเดือนนี้'}
+              </button>
+            </section>
+
+            {session?.canManage && (
+              <PermissionsSection
+                managerIds={managerIds}
+                viewerIds={viewerIds}
+                envCount={managerEnvCount}
+                managerInput={managerInput}
+                viewerInput={viewerInput}
+                setManagerInput={setManagerInput}
+                setViewerInput={setViewerInput}
+                saving={savingPermissions}
+                onAddManager={addManager}
+                onAddViewer={addViewer}
+                onRemoveManager={(id) =>
+                  void savePermissions(managerIds.filter((item) => item !== id), viewerIds)
+                }
+                onRemoveViewer={(id) =>
+                  void savePermissions(managerIds, viewerIds.filter((item) => item !== id))
+                }
+              />
+            )}
+
             <section className="mt-3 overflow-hidden rounded-[26px] border border-white bg-white/90 shadow-[0_24px_55px_-46px_rgba(15,23,42,0.45)]">
               <div
                 className={`grid ${COLUMNS} items-center gap-2 bg-slate-50/80 px-4 py-2.5 text-[10px] font-bold uppercase tracking-wide text-slate-400`}
@@ -1770,6 +2113,32 @@ export function ManagerApp() {
                 try {
                   await decideLeaveRequest(token, id, false, reason || undefined)
                   setLeaveRequests(await getLeaveRequests(token))
+                } catch (caught) {
+                  setError(messageOf(caught))
+                }
+              }}
+            />
+
+            <CorrectionRequestsSection
+              requests={corrections.filter(
+                (r) => r.day.startsWith(month) || r.status === 'pending',
+              )}
+              locked={monthLocked}
+              onApprove={async (id) => {
+                try {
+                  await decideCorrectionRequest(token, id, true)
+                  setCorrections(await getCorrectionRequests(token))
+                  await load()
+                } catch (caught) {
+                  setError(messageOf(caught))
+                }
+              }}
+              onReject={async (id) => {
+                const reason = window.prompt('เหตุผลที่ไม่อนุมัติ')
+                if (reason === null) return
+                try {
+                  await decideCorrectionRequest(token, id, false, reason || undefined)
+                  setCorrections(await getCorrectionRequests(token))
                 } catch (caught) {
                   setError(messageOf(caught))
                 }

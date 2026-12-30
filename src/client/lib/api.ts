@@ -1,5 +1,6 @@
 import type {
   AttendanceState,
+  CorrectionRequest,
   PunchKind,
   QrAnnouncement,
   QrAnnouncementView,
@@ -336,20 +337,24 @@ export async function saveOfficeSettings(
 
 export async function getManagerIds(
   token: string | null,
-): Promise<{ ids: string[]; envCount: number }> {
+): Promise<{ ids: string[]; viewerIds: string[]; envCount: number }> {
   const response = await fetch('/api/admin/manager-ids', request(token))
-  return readJson<{ ids: string[]; envCount: number }>(response)
+  return readJson<{ ids: string[]; viewerIds: string[]; envCount: number }>(response)
 }
 
 export async function saveManagerIds(
   token: string | null,
   ids: string[],
-): Promise<{ ids: string[] }> {
+  viewerIds?: string[],
+): Promise<{ ids: string[]; viewerIds: string[] }> {
   const response = await fetch(
     '/api/admin/manager-ids',
-    request(token, { method: 'PUT', body: JSON.stringify({ ids }) }),
+    request(token, {
+      method: 'PUT',
+      body: JSON.stringify(viewerIds === undefined ? { ids } : { ids, viewerIds }),
+    }),
   )
-  return readJson<{ ids: string[] }>(response)
+  return readJson<{ ids: string[]; viewerIds: string[] }>(response)
 }
 
 export type AuditEntry = {
@@ -430,6 +435,62 @@ export async function decideLeaveRequest(
   const response = await fetch(
     '/api/team/leave-request/decide',
     request(token, { method: 'POST', body: JSON.stringify({ id, approve, note }) }),
+  )
+  await readJson<{ ok: boolean }>(response)
+}
+
+export async function getOwnCorrectionRequests(
+  token: string | null,
+): Promise<CorrectionRequest[]> {
+  const response = await fetch('/api/attendance/correction-requests', request(token))
+  return readJson<CorrectionRequest[]>(response)
+}
+
+export async function requestCorrection(
+  token: string | null,
+  input: {
+    recordId?: string | null
+    kind: 'in' | 'out'
+    at: number
+    note?: string | null
+    reason: string
+  },
+): Promise<void> {
+  const response = await fetch(
+    '/api/attendance/correction-requests',
+    request(token, { method: 'POST', body: JSON.stringify(input) }),
+  )
+  await readJson<{ ok: boolean }>(response)
+}
+
+export async function getCorrectionRequests(
+  token: string | null,
+): Promise<CorrectionRequest[]> {
+  const response = await fetch('/api/team/correction-requests', request(token))
+  const body = await readJson<{ requests: CorrectionRequest[] }>(response)
+  return body.requests
+}
+
+export async function decideCorrectionRequest(
+  token: string | null,
+  id: string,
+  approve: boolean,
+  note?: string,
+): Promise<void> {
+  const response = await fetch(
+    '/api/team/correction-request/decide',
+    request(token, { method: 'POST', body: JSON.stringify({ id, approve, note }) }),
+  )
+  await readJson<{ ok: boolean }>(response)
+}
+
+export async function saveLockedMonths(
+  token: string | null,
+  lockedMonths: string[],
+): Promise<void> {
+  const response = await fetch(
+    '/api/team/settings',
+    request(token, { method: 'PUT', body: JSON.stringify({ lockedMonths }) }),
   )
   await readJson<{ ok: boolean }>(response)
 }

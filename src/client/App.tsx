@@ -15,20 +15,23 @@ import {
 } from 'lucide-react'
 import type {
   AttendanceState,
+  CorrectionRequest,
   DaySummary,
   PunchKind,
   Session,
 } from '../shared/types'
 import { connectLiff, scanQrWithLine, type LiffProfile } from './lib/liff'
-import { ackAnnouncements, getAttendance, getNewEmployeeCount, getOwnLeaveRequests, getSession, punch, requestLeave } from './lib/api'
+import { ackAnnouncements, getAttendance, getNewEmployeeCount, getOwnCorrectionRequests, getOwnLeaveRequests, getSession, punch, requestCorrection, requestLeave } from './lib/api'
 import { APP_VERSION } from '../shared/version'
 import {
   clockNow,
   clockTime,
   dayLabel,
   duration,
+  inputDateTime,
   longDateFmt,
   messageOf,
+  parseInputDateTime,
   todayKey,
 } from './lib/format'
 
@@ -253,8 +256,16 @@ function QrScanner({
   )
 }
 
-function HistoryRow({ entry }: { entry: DaySummary }) {
+function HistoryRow({ entry, today }: { entry: DaySummary; today: string }) {
   const open = Boolean(entry.openSince)
+  const past = entry.day < today
+  const anomaly = past
+    ? open
+      ? 'ลืมลงเวลาออก'
+      : entry.inAt === null && entry.records.some((record) => record.kind === 'out')
+        ? 'ไม่พบเวลาเข้า'
+        : null
+    : null
   return (
     <li className="flex items-center justify-between gap-3 rounded-2xl border border-slate-100 bg-white/80 px-4 py-3">
       <div className="min-w-0">
@@ -262,20 +273,32 @@ function HistoryRow({ entry }: { entry: DaySummary }) {
           {dayLabel(entry.day)}
         </p>
         <p className="mt-0.5 text-[11.5px] font-medium text-slate-400 tabular-nums">
-          เข้า {clockTime(entry.inAt)} · ออก {open ? 'กำลังทำงาน' : clockTime(entry.outAt)}
+          เข้า {clockTime(entry.inAt)} · ออก {open ? 'ยังไม่ออกงาน' : clockTime(entry.outAt)}
         </p>
+        {anomaly && (
+          <p className="mt-1 inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-600">
+            <AlertCircle className="size-3" /> {anomaly}
+          </p>
+        )}
       </div>
-      <span
-        className={`shrink-0 rounded-full px-2.5 py-1 text-[11.5px] font-bold tabular-nums ${
-          open
-            ? 'bg-amber-50 text-amber-600'
-            : entry.minutes > 0
-              ? 'bg-emerald-50 text-emerald-600'
-              : 'bg-slate-100 text-slate-400'
-        }`}
-      >
-        {entry.minutes > 0 ? duration(entry.minutes) : open ? 'ยังไม่ออกงาน' : '—'}
-      </span>
+      <div className="flex shrink-0 flex-col items-end gap-1">
+        <span
+          className={`rounded-full px-2.5 py-1 text-[11.5px] font-bold tabular-nums ${
+            anomaly
+              ? 'bg-amber-50 text-amber-600'
+              : entry.minutes > 0
+                ? 'bg-emerald-50 text-emerald-600'
+                : 'bg-slate-100 text-slate-400'
+          }`}
+        >
+          {entry.minutes > 0 ? duration(entry.minutes) : open ? 'ยังไม่ออกงาน' : '—'}
+        </span>
+        {entry.otMinutes > 0 && (
+          <span className="rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-bold text-violet-600 tabular-nums">
+            OT {duration(entry.otMinutes)}
+          </span>
+        )}
+      </div>
     </li>
   )
 }
@@ -358,6 +381,13 @@ export function App() {
   const [myLeaveRequests, setMyLeaveRequests] = useState<
     { id: string; day: string; reason: string | null; status: string; created_at: number; decision_note: string | null }[]
   >([])
+  const [myCorrections, setMyCorrections] = useState<CorrectionRequest[]>([])
+  const [corrRecordId, setCorrRecordId] = useState('')
+  const [corrKind, setCorrKind] = useState<PunchKind>('out')
+  const [corrAt, setCorrAt] = useState(() => inputDateTime(Date.now()))
+  const [corrNote, setCorrNote] = useState('')
+  const [corrReason, setCorrReason] = useState('')
+  const [corrSending, setCorrSending] = useState(false)
   const [now, setNow] = useState(() => Date.now())
   // A ref lock stops double taps from sending two punches at once.
   const busy = useRef(false)
@@ -480,6 +510,11 @@ export function App() {
           setState(await getAttendance(idToken))
           try {
             setMyLeaveRequests(await getOwnLeaveRequests(idToken))
+          } catch {
+            // ignore
+          }
+          try {
+            setMyCorrections(await getOwnCorrectionRequests(idToken))
           } catch {
             // ignore
           }
@@ -643,7 +678,32 @@ export function App() {
         .filter((d) => d.day.startsWith(currentMonth))
         .reduce((sum, d) => sum + d.minutes, 0)
     : 0
+  const monthOtMinutes = state
+    ? state.days
+        .filter((d) => d.day.startsWith(currentMonth))
+        .reduce((sum, d) => sum + d.otMinutes, 0)
+    : 0
   const history = state ? state.days.filter((entry) => entry.day !== today?.day) : []
+  const todayKeyValue = todayKey()
+  const anomalyCount = history.filter(
+    (entry) =>
+      entry.day < todayKeyValue &&
+      (entry.openSince || (entry.inAt === null && entry.records.some((r) => r.kind === 'out'))),
+  ).length
+  const correctionRecords = useMemo(
+    () =>
+      state
+        ? state.days
+            .flatMap((entry) =>
+              entry.records.map((record) => ({ ...record, day: entry.day })),
+            )
+            .sort((a, b) => b.at - a.at)
+        : [],
+    [state],
+  )
+  const corrMonthLocked = Boolean(
+    state?.lockedMonths?.includes(corrAt.slice(0, 7)),
+  )
 
   const displayName = state?.user.name ?? session?.user?.name ?? 'พนักงาน'
   const avatar = profile?.pictureUrl ?? state?.user.picture ?? null
@@ -923,7 +983,7 @@ export function App() {
                 <h2 className="text-[13px] font-extrabold text-slate-800">สรุปรายเดือน</h2>
                 <span className="text-[10.5px] font-semibold text-slate-400">{currentMonth}</span>
               </div>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-3 gap-2">
                 <div className="rounded-2xl bg-slate-50/80 px-3 py-2.5">
                   <p className="text-[10.5px] font-semibold text-slate-400">วันทำงาน</p>
                   <p className="mt-0.5 text-[14px] font-extrabold text-slate-800 tabular-nums">
@@ -934,6 +994,12 @@ export function App() {
                   <p className="text-[10.5px] font-semibold text-slate-400">รวมชั่วโมง</p>
                   <p className="mt-0.5 text-[14px] font-extrabold text-slate-800 tabular-nums">
                     {duration(monthMinutes)}
+                  </p>
+                </div>
+                <div className="rounded-2xl bg-violet-50/80 px-3 py-2.5">
+                  <p className="text-[10.5px] font-semibold text-violet-400">OT</p>
+                  <p className="mt-0.5 text-[14px] font-extrabold text-violet-700 tabular-nums">
+                    {duration(monthOtMinutes)}
                   </p>
                 </div>
               </div>
@@ -1017,16 +1083,167 @@ export function App() {
               )}
             </section>
 
+            {/* Correction request */}
+            <section className="animate-card-in rounded-[26px] border border-white bg-white/85 p-4 shadow-[0_22px_55px_-44px_rgba(15,23,42,0.45)] backdrop-blur-xl">
+              <h2 className="text-[13px] font-extrabold text-slate-800">แจ้งแก้เวลาลงเวลา</h2>
+              <p className="mt-1 text-[11px] font-medium text-slate-400">
+                เลือกรายการเดิมเพื่อขอแก้ หรือเพิ่มเวลาใหม่หากลืมลงเวลา หัวหน้าจะเป็นผู้อนุมัติ
+              </p>
+              <div className="mt-3 space-y-2">
+                <label className="flex flex-col gap-1">
+                  <span className="text-[10.5px] font-bold text-slate-400">รายการลงเวลา</span>
+                  <select
+                    value={corrRecordId}
+                    onChange={(event) => {
+                      const id = event.target.value
+                      setCorrRecordId(id)
+                      const record = correctionRecords.find((item) => item.id === id)
+                      if (record) {
+                        setCorrKind(record.kind)
+                        setCorrAt(inputDateTime(record.at))
+                        setCorrNote(record.note ?? '')
+                      }
+                    }}
+                    className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-[12px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
+                  >
+                    <option value="">เพิ่มเวลาใหม่ (ลืมลงเวลา)</option>
+                    {correctionRecords.map((record) => (
+                      <option key={record.id} value={record.id}>
+                        {dayLabel(record.day)} · {record.kind === 'in' ? 'เข้า' : 'ออก'} {clockTime(record.at)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[10.5px] font-bold text-slate-400">ประเภท</span>
+                    <select
+                      value={corrKind}
+                      onChange={(event) => setCorrKind(event.target.value as PunchKind)}
+                      className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-[12px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
+                    >
+                      <option value="in">เข้า</option>
+                      <option value="out">ออก</option>
+                    </select>
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[10.5px] font-bold text-slate-400">เวลาที่ถูกต้อง (เวลาไทย)</span>
+                    <input
+                      type="datetime-local"
+                      value={corrAt}
+                      onChange={(event) => setCorrAt(event.target.value)}
+                      className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-[12px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
+                    />
+                  </label>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <input
+                    type="text"
+                    value={corrNote}
+                    onChange={(event) => setCorrNote(event.target.value)}
+                    placeholder="หมายเหตุ (ไม่บังคับ)"
+                    className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-[12px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
+                  />
+                  <input
+                    type="text"
+                    value={corrReason}
+                    onChange={(event) => setCorrReason(event.target.value)}
+                    placeholder="เหตุผล (จำเป็น)"
+                    className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-[12px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
+                  />
+                </div>
+                {corrMonthLocked && (
+                  <p className="rounded-xl bg-amber-50 px-3 py-2 text-[11px] font-bold text-amber-700">
+                    เดือนนี้ถูกล็อกแล้ว ไม่สามารถส่งคำขอแก้เวลาได้
+                  </p>
+                )}
+                <button
+                  type="button"
+                  disabled={corrSending || !corrAt || !corrReason.trim() || corrMonthLocked}
+                  onClick={async () => {
+                    const at = parseInputDateTime(corrAt)
+                    if (!Number.isFinite(at)) {
+                      setError('เวลาไม่ถูกต้อง')
+                      return
+                    }
+                    setCorrSending(true)
+                    setError(null)
+                    try {
+                      await requestCorrection(token, {
+                        recordId: corrRecordId || null,
+                        kind: corrKind,
+                        at,
+                        note: corrNote.trim() || null,
+                        reason: corrReason.trim(),
+                      })
+                      setNotice('ส่งคำขอแก้เวลาแล้ว รอหัวหน้าอนุมัติ')
+                      setCorrRecordId('')
+                      setCorrKind('out')
+                      setCorrAt(inputDateTime(Date.now()))
+                      setCorrNote('')
+                      setCorrReason('')
+                      try {
+                        setMyCorrections(await getOwnCorrectionRequests(token))
+                      } catch {
+                        // ignore
+                      }
+                    } catch (caught) {
+                      setError(messageOf(caught))
+                    } finally {
+                      setCorrSending(false)
+                    }
+                  }}
+                  className="h-9 w-full rounded-xl bg-[#06C755] px-3 text-[11.5px] font-bold text-white transition hover:bg-[#05b34c] disabled:opacity-60"
+                >
+                  {corrSending ? 'กำลังส่ง…' : 'ส่งคำขอแก้เวลา'}
+                </button>
+              </div>
+              {myCorrections.length > 0 && (
+                <ul className="mt-3 space-y-1.5">
+                  {myCorrections.slice(0, 10).map((item) => (
+                    <li
+                      key={item.id}
+                      className="flex items-center justify-between gap-2 rounded-xl bg-slate-50/80 px-3 py-2 text-[11px] text-slate-600"
+                    >
+                      <span className="min-w-0">
+                        <span className="block truncate font-semibold text-slate-700">
+                          {dayLabel(item.day)} · {item.kind === 'in' ? 'เข้า' : 'ออก'} {clockTime(item.at)}
+                        </span>
+                        <span className="block truncate text-[10px] text-slate-400">{item.reason}</span>
+                      </span>
+                      <span
+                        className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          item.status === 'approved'
+                            ? 'bg-emerald-50 text-emerald-600'
+                            : item.status === 'rejected'
+                              ? 'bg-rose-50 text-rose-600'
+                              : 'bg-amber-50 text-amber-600'
+                        }`}
+                      >
+                        {item.status === 'approved'
+                          ? 'อนุมัติแล้ว'
+                          : item.status === 'rejected'
+                            ? 'ไม่อนุมัติ'
+                            : 'รออนุมัติ'}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+
             {/* History */}
             <section className="animate-card-in rounded-[26px] border border-white bg-white/85 p-4 shadow-[0_22px_55px_-44px_rgba(15,23,42,0.45)] backdrop-blur-xl">
               <div className="mb-3 flex items-center justify-between">
                 <h2 className="text-[13px] font-extrabold text-slate-800">ประวัติการลงเวลา</h2>
-                <span className="text-[10.5px] font-semibold text-slate-400">ย้อนหลัง 30 วัน</span>
+                <span className="text-[10.5px] font-semibold text-slate-400">
+                  {anomalyCount > 0 ? `ต้องตรวจสอบ ${anomalyCount} วัน` : 'ย้อนหลัง 30 วัน'}
+                </span>
               </div>
               {history.length > 0 ? (
                 <ul className="space-y-2">
                   {history.slice(0, 30).map((entry) => (
-                    <HistoryRow key={entry.day} entry={entry} />
+                    <HistoryRow key={entry.day} entry={entry} today={todayKeyValue} />
                   ))}
                 </ul>
               ) : (

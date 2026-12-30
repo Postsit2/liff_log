@@ -51,6 +51,26 @@ export type AttendanceState = {
   qrMode?: QrMode
   /** Announcements shown on the check-in page; requireAck ones need a tap first. */
   announcements?: QrAnnouncementView[]
+  /** Months (YYYY-MM) locked by a manager. Time changes are blocked. */
+  lockedMonths?: string[]
+}
+
+export type CorrectionRequest = {
+  id: string
+  recordId: string | null
+  day: string
+  kind: PunchKind
+  at: number
+  note: string | null
+  reason: string
+  status: 'pending' | 'approved' | 'rejected'
+  createdAt: number
+  decisionNote: string | null
+  name?: string | null
+  picture?: string | null
+  oldKind?: string | null
+  oldAt?: number | null
+  oldNote?: string | null
 }
 
 export type QrAnnouncement = { id: string; text: string; requireAck: boolean; updatedAt: number }
@@ -138,6 +158,7 @@ export type TeamReport = {
   /** Announcements shown under the QR on the display page. */
   qrAnnouncements?: QrAnnouncement[]
   office: { lat: number | null; lon: number | null; radius: number | null }
+  lockedMonths?: string[]
   members: TeamMember[]
   totals: {
     staff: number
