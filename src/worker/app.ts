@@ -18,7 +18,7 @@ import {
   getRecentAudit,
   getSetting,
   insertAudit,
-  insertErrorLog,
+  recordError,
   isDayKey,
   isMonthKey,
   lastDayOfMonth,
@@ -628,17 +628,6 @@ export function createApp(authenticate: Authenticate = currentUser) {
               : String(error),
         }),
       )
-      try {
-        await insertErrorLog(c.get('db'), {
-          event: 'attendance.get.fail',
-          path: c.req.path,
-          method: c.req.method,
-          userId: user?.id ?? null,
-          error,
-        })
-      } catch {
-        // Best-effort persistence; never mask the original error.
-      }
       throw error
     }
   })
@@ -710,9 +699,9 @@ export function createApp(authenticate: Authenticate = currentUser) {
 
     const last = await db
       .prepare(
-        'SELECT kind FROM attendance WHERE owner_sub = ? ORDER BY at DESC LIMIT 1',
+        'SELECT kind FROM attendance WHERE owner_sub = ? AND day = ? ORDER BY at DESC LIMIT 1',
       )
-      .bind(user.id)
+      .bind(user.id, dayKeyOf(Date.now()))
       .first<{ kind: string }>()
     const isOpen = last?.kind === 'in'
 
@@ -784,17 +773,6 @@ export function createApp(authenticate: Authenticate = currentUser) {
               : String(error),
         }),
       )
-      try {
-        await insertErrorLog(c.get('db'), {
-          event: 'attendance.post.fail',
-          path: c.req.path,
-          method: c.req.method,
-          userId: user?.id ?? null,
-          error,
-        })
-      } catch {
-        // Best-effort persistence; never mask the original error.
-      }
       throw error
     }
   })
@@ -1089,22 +1067,16 @@ export function createApp(authenticate: Authenticate = currentUser) {
 
   app.get('/api/team/error-log', async (c) => {
     const db = c.get('db')
-    const limit = Math.min(
-      Math.max(Number(c.req.query('limit') ?? 50), 1),
-      200,
-    )
     const result = await db
       .prepare(
-        'SELECT id, event, path, method, user_id, error_name, error_message, error_stack, at FROM error_log ORDER BY at DESC LIMIT ?',
+        'SELECT id, event, path, method, user_id, error_message, error_stack, at FROM error_log ORDER BY at DESC LIMIT 50',
       )
-      .bind(limit)
       .all<{
         id: string
         event: string
         path: string | null
         method: string | null
         user_id: string | null
-        error_name: string | null
         error_message: string | null
         error_stack: string | null
         at: number
@@ -1424,21 +1396,13 @@ export function createApp(authenticate: Authenticate = currentUser) {
             : String(err),
       }),
     )
-    const db = c.env.DB
-    if (db) {
-      try {
-        await ensureSchema(db)
-        await insertErrorLog(db, {
-          event: 'app.unhandled',
-          path: c.req.path,
-          method: c.req.method,
-          userId: (c.get('user') as { id?: string } | undefined)?.id ?? null,
-          error: err,
-        })
-      } catch {
-        // Best-effort persistence.
-      }
-    }
+    await recordError(c.env.DB, {
+      event: 'app.unhandled',
+      path: c.req.path,
+      method: c.req.method,
+      userId: c.get('user')?.id ?? null,
+      error: err,
+    })
     return Response.json(
       { error: 'เกิดข้อผิดพลาดในระบบ กรุณาลองอีกครั้ง' },
       { status: 500, headers: { 'Cache-Control': 'private, no-store' } },

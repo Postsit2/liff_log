@@ -1,5 +1,5 @@
 import { createApp, runDailyNotify } from './app'
-import { ensureSchema, insertErrorLog } from './db'
+import { recordError } from './db'
 import type { Env } from './auth'
 
 const app = createApp()
@@ -25,21 +25,12 @@ export default {
               : String(error),
         }),
       )
-      const db = env.DB
-      if (db) {
-        try {
-          await ensureSchema(db)
-          await insertErrorLog(db, {
-            event: 'worker.fetch.unhandled',
-            path: new URL(request.url).pathname,
-            method: request.method,
-            userId: null,
-            error,
-          })
-        } catch {
-          // Best-effort persistence.
-        }
-      }
+      await recordError(env.DB, {
+        event: 'worker.fetch.unhandled',
+        path: new URL(request.url).pathname,
+        method: request.method,
+        error,
+      })
       return Response.json(
         { error: 'ระบบไม่พร้อมใช้งาน กรุณาลองอีกครั้ง' },
         { status: 503, headers: { 'Cache-Control': 'private, no-store' } },

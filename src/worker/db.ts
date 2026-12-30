@@ -70,7 +70,6 @@ const schema = [
     path TEXT,
     method TEXT,
     user_id TEXT,
-    error_name TEXT,
     error_message TEXT,
     error_stack TEXT,
     at INTEGER NOT NULL
@@ -270,8 +269,8 @@ export async function insertAudit(
     .run()
 }
 
-export async function insertErrorLog(
-  db: D1Database,
+export async function recordError(
+  db: D1Database | undefined,
   entry: {
     event: string
     path?: string | null
@@ -280,32 +279,35 @@ export async function insertErrorLog(
     error: unknown
   },
 ): Promise<void> {
-  let name: string | null = null
-  let message: string | null = null
+  if (!db) return
+  let message: string
   let stack: string | null = null
   if (entry.error instanceof Error) {
-    name = entry.error.name
     message = entry.error.message
     stack = entry.error.stack ?? null
   } else {
     message = String(entry.error)
   }
-  await db
-    .prepare(
-      'INSERT INTO error_log (id, event, path, method, user_id, error_name, error_message, error_stack, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    )
-    .bind(
-      crypto.randomUUID(),
-      entry.event,
-      entry.path ?? null,
-      entry.method ?? null,
-      entry.userId ?? null,
-      name,
-      message,
-      stack,
-      Date.now(),
-    )
-    .run()
+  try {
+    await ensureSchema(db)
+    await db
+      .prepare(
+        'INSERT INTO error_log (id, event, path, method, user_id, error_message, error_stack, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      )
+      .bind(
+        crypto.randomUUID(),
+        entry.event,
+        entry.path ?? null,
+        entry.method ?? null,
+        entry.userId ?? null,
+        message,
+        stack,
+        Date.now(),
+      )
+      .run()
+  } catch {
+    // Best-effort; never mask the original error.
+  }
 }
 
 export async function getRecentAudit(

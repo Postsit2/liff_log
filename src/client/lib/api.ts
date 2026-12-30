@@ -221,17 +221,13 @@ export type ErrorLogEntry = {
   path: string | null
   method: string | null
   user_id: string | null
-  error_name: string | null
   error_message: string | null
   error_stack: string | null
   at: number
 }
 
-export async function getErrorLog(
-  token: string | null,
-  limit = 50,
-): Promise<ErrorLogEntry[]> {
-  const response = await fetch(`/api/team/error-log?limit=${limit}`, request(token))
+export async function getErrorLog(token: string | null): Promise<ErrorLogEntry[]> {
+  const response = await fetch('/api/team/error-log', request(token))
   const body = await readJson<{ entries: ErrorLogEntry[] }>(response)
   return body.entries
 }

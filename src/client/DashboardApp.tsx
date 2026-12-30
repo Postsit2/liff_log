@@ -17,7 +17,7 @@ import type {
   TeamReport,
 } from '../shared/types'
 import { connectLiff } from './lib/liff'
-import type { ShiftConfig } from './lib/api'
+import type { ErrorLogEntry, ShiftConfig } from './lib/api'
 import {
   deleteAttendanceRecord,
   decideLeaveRequest,
@@ -665,19 +665,7 @@ export function DashboardApp() {
   const [audit, setAudit] = useState<
     { id: string; actor: string; action: string; detail: string | null; at: number }[]
   >([])
-  const [errorLog, setErrorLog] = useState<
-    {
-      id: string
-      event: string
-      path: string | null
-      method: string | null
-      user_id: string | null
-      error_name: string | null
-      error_message: string | null
-      error_stack: string | null
-      at: number
-    }[]
-  >([])
+  const [errorLog, setErrorLog] = useState<ErrorLogEntry[]>([])
   const [busyId, setBusyId] = useState<string | null>(null)
   const [busyShiftId, setBusyShiftId] = useState<string | null>(null)
   const [busyNicknameId, setBusyNicknameId] = useState<string | null>(null)
