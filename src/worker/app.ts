@@ -2070,7 +2070,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
       error: err,
     })
     return Response.json(
-      { error: 'เกิดข้อผิดพลาดในระบบ กรุณาลองอีกครั้ง' },
+      { error: err instanceof Error ? err.message : String(err) },
       { status: 500, headers: { 'Cache-Control': 'private, no-store' } },
     )
   },
