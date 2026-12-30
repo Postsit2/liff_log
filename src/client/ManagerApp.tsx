@@ -879,6 +879,15 @@ export function ManagerApp() {
   const [busyShiftId, setBusyShiftId] = useState<string | null>(null)
   const [busyNicknameId, setBusyNicknameId] = useState<string | null>(null)
   const [busyDeleteId, setBusyDeleteId] = useState<string | null>(null)
+  const [trendMonth, setTrendMonth] = useState(month)
+  const [trendDays, setTrendDays] = useState<{ day: string; checkIns: number; checkOuts: number }[]>([])
+  const [loadingTrends, setLoadingTrends] = useState(false)
+  const [editingRecord, setEditingRecord] = useState<AttendanceRecord | null>(null)
+  const [editKind, setEditKind] = useState<'in' | 'out'>('in')
+  const [editAt, setEditAt] = useState('')
+  const [editNote, setEditNote] = useState('')
+  const [editReason, setEditReason] = useState('')
+  const [savingEdit, setSavingEdit] = useState(false)
   const [busyEmployeeId, setBusyEmployeeId] = useState<string | null>(null)
   const [notifying, setNotifying] = useState(false)
   const [holidays, setHolidays] = useState<{ day: string; note: string | null }[]>([])
@@ -1118,34 +1127,61 @@ export function ManagerApp() {
     [busyDeleteId, token, load],
   )
 
-  const editRecord = useCallback(
-    async (record: AttendanceRecord) => {
-      const reason = window.prompt('เหตุผลในการแก้ไขเวลา')
-      if (!reason) return
-      const nextTime = window.prompt(
-        'เวลาใหม่ (YYYY-MM-DDTHH:MM)',
-        new Date(record.at).toISOString().slice(0, 16),
-      )
-      if (!nextTime) return
-      const at = Date.parse(nextTime)
-      if (!Number.isFinite(at)) {
-        setError('เวลาไม่ถูกต้อง')
-        return
-      }
-      setError(null)
-      try {
-        await editAttendance(token, record.id, {
-          kind: record.kind as 'in' | 'out',
-          at,
-          reason,
-        })
-        await load()
-      } catch (caught) {
-        setError(messageOf(caught))
-      }
-    },
-    [token, load],
-  )
+  const loadTrends = useCallback(async () => {
+    setLoadingTrends(true)
+    setError(null)
+    try {
+      setTrendDays(await getTrends(token, trendMonth))
+    } catch (caught) {
+      setError(messageOf(caught))
+    } finally {
+      setLoadingTrends(false)
+    }
+  }, [token, trendMonth])
+
+  const openEditRecord = useCallback((record: AttendanceRecord) => {
+    setEditingRecord(record)
+    setEditKind(record.kind === 'out' ? 'out' : 'in')
+    setEditAt(new Date(record.at).toISOString().slice(0, 16))
+    setEditNote(record.note ?? '')
+    setEditReason('')
+    setError(null)
+  }, [])
+
+  const closeEditRecord = useCallback(() => {
+    setEditingRecord(null)
+    setSavingEdit(false)
+  }, [])
+
+  const saveEditRecord = useCallback(async () => {
+    if (!editingRecord) return
+    const reason = editReason.trim()
+    if (!reason) {
+      setError('กรุณาระบุเหตุผล')
+      return
+    }
+    const at = Date.parse(editAt)
+    if (!Number.isFinite(at)) {
+      setError('เวลาไม่ถูกต้อง')
+      return
+    }
+    setSavingEdit(true)
+    setError(null)
+    try {
+      await editAttendance(token, editingRecord.id, {
+        kind: editKind,
+        at,
+        note: editNote.trim() || null,
+        reason,
+      })
+      setEditingRecord(null)
+      await load()
+    } catch (caught) {
+      setError(messageOf(caught))
+    } finally {
+      setSavingEdit(false)
+    }
+  }, [editingRecord, editKind, editAt, editNote, editReason, token, load])
 
   const saveEmployee = useCallback(
     async (member: TeamMember, patch: { name?: string; nickname?: string; shift?: string }) => {
@@ -1571,7 +1607,7 @@ export function ManagerApp() {
                       canDelete={Boolean(session?.canManage)}
                       onToggleLeave={toggleLeave}
                       onDeleteRecord={deleteRecord}
-                      onEditRecord={editRecord}
+                      onEditRecord={openEditRecord}
                       onSaveEmployee={saveEmployee}
                       onDeleteEmployee={deleteEmployee}
                     />
@@ -1754,6 +1790,50 @@ export function ManagerApp() {
           </>
         )}
       </div>
+    <section className="mt-4 rounded-[24px] border border-white bg-white/85 p-3.5 shadow-[0_20px_50px_-44px_rgba(15,23,42,0.4)] backdrop-blur-xl">
+      <div className="flex flex-wrap items-end gap-3">
+        <label className="flex flex-col gap-1">
+          <span className="text-[10.5px] font-bold text-slate-400">เดือนแนวโน้ม</span>
+          <input
+            type="month"
+            value={trendMonth}
+            onChange={(event) => setTrendMonth(event.target.value)}
+            className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-[12.5px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
+          />
+        </label>
+        <button
+          type="button"
+          onClick={() => void loadTrends()}
+          disabled={loadingTrends}
+          className="inline-flex h-10 items-center justify-center rounded-xl bg-[#06C755] px-3 text-[12px] font-bold text-white transition hover:bg-[#05b34c] disabled:opacity-60"
+        >
+          {loadingTrends ? 'กำลังโหลด…' : 'โหลดแนวโน้ม'}
+        </button>
+      </div>
+      {trendDays.length > 0 && (
+        <div className="mt-4 overflow-x-auto">
+          <div className="flex items-end gap-1" style={{ minWidth: trendDays.length * 28 }}>
+            {trendDays.map((day) => {
+              const max = Math.max(1, ...trendDays.map((item) => item.checkIns))
+              const height = Math.max(4, Math.round((day.checkIns / max) * 80))
+              return (
+                <div key={day.day} className="flex w-6 flex-col items-center gap-1">
+                  <div
+                    className="w-4 rounded-t bg-[#06C755]"
+                    style={{ height }}
+                    title={`${day.day}: เข้า ${day.checkIns}, ออก ${day.checkOuts}`}
+                  />
+                  <span className="text-[8px] font-semibold text-slate-400">
+                    {Number(day.day.slice(8))}
+                  </span>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      )}
+    </section>
+
     {showQr && (
       <QrPanel
         token={token}
@@ -1892,6 +1972,70 @@ export function ManagerApp() {
                 </div>
               )
             })}
+          </div>
+        </div>
+      </div>
+    )}
+    {editingRecord && (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+        <div className="w-full max-w-md rounded-2xl bg-white p-4 shadow-xl">
+          <h3 className="text-[14px] font-extrabold text-slate-800">แก้ไขเวลาลงงาน</h3>
+          <div className="mt-3 space-y-3">
+            <label className="flex flex-col gap-1">
+              <span className="text-[10.5px] font-bold text-slate-400">ประเภท</span>
+              <select
+                value={editKind}
+                onChange={(event) => setEditKind(event.target.value as 'in' | 'out')}
+                className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-[12.5px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
+              >
+                <option value="in">เข้า</option>
+                <option value="out">ออก</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-[10.5px] font-bold text-slate-400">เวลา (local)</span>
+              <input
+                type="datetime-local"
+                value={editAt}
+                onChange={(event) => setEditAt(event.target.value)}
+                className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-[12.5px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-[10.5px] font-bold text-slate-400">หมายเหตุ</span>
+              <input
+                type="text"
+                value={editNote}
+                onChange={(event) => setEditNote(event.target.value)}
+                className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-[12.5px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-[10.5px] font-bold text-slate-400">เหตุผล</span>
+              <input
+                type="text"
+                value={editReason}
+                onChange={(event) => setEditReason(event.target.value)}
+                className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-[12.5px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
+              />
+            </label>
+          </div>
+          <div className="mt-4 flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={closeEditRecord}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-600"
+            >
+              ยกเลิก
+            </button>
+            <button
+              type="button"
+              onClick={() => void saveEditRecord()}
+              disabled={savingEdit}
+              className="rounded-xl bg-[#06C755] px-3 py-1.5 text-[11px] font-bold text-white disabled:opacity-60"
+            >
+              {savingEdit ? 'กำลังบันทึก…' : 'บันทึก'}
+            </button>
           </div>
         </div>
       </div>
