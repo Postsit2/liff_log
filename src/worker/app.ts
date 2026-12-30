@@ -16,6 +16,7 @@ import {
   dayKeyOf,
   emptyDay,
   ensureSchema,
+  retryD1,
   getRecentAudit,
   getSetting,
   insertAudit,
@@ -771,7 +772,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
       }),
     )
     try {
-      const result = await loadState(c)
+      const result = await retryD1(() => loadState(c))
       console.log(
         JSON.stringify({
           level: 'info',
@@ -1181,7 +1182,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
   app.get('/api/team', teamViewGuard, async (c) => {
     const range = readRange(c)
     if (!range) return c.json({ error: 'รูปแบบวันที่หรือเดือนไม่ถูกต้อง' }, 400)
-    return c.json(await buildReport(c, range.date, range.month))
+    return c.json(await retryD1(() => buildReport(c, range.date, range.month)))
   })
 
   app.post('/api/team/leave', async (c) => {
@@ -1705,21 +1706,37 @@ export function createApp(authenticate: Authenticate = currentUser) {
     const key = c.req.query('key') || ''
     if (!c.env.DB) return c.json({ error: 'ระบบยังไม่ได้ตั้งค่าฐานข้อมูล' }, 503)
     try {
-      await ensureSchema(c.env.DB)
-      const saved = await getSetting(c.env.DB, QR_DISPLAY_KEY_KEY)
-      if (!saved || !key || key !== saved)
-        return c.json({ error: 'ลิงก์ QR ไม่ถูกต้องหรือถูกยกเลิกแล้ว' }, 403)
-      const announcements = await readAnnouncements(c.env.DB)
-      const lastPunch = await c.env.DB
-        .prepare('SELECT MAX(at) AS at FROM attendance WHERE day = ?')
-        .bind(dayKeyOf(Date.now()))
-        .first<{ at: number | null }>()
+      const db = c.env.DB!
+      const result = await retryD1(async () => {
+        await ensureSchema(db)
+        const saved = await getSetting(db, QR_DISPLAY_KEY_KEY)
+        if (!saved || !key || key !== saved) {
+          const invalid = new Error('INVALID_QR_LINK')
+          ;(invalid as Error & { status?: number }).status = 403
+          throw invalid
+        }
+        const announcements = await readAnnouncements(db)
+        const lastPunch = await db
+          .prepare('SELECT MAX(at) AS at FROM attendance WHERE day = ?')
+          .bind(dayKeyOf(Date.now()))
+          .first<{ at: number | null }>()
+        const tokenData = await currentOrNewQrToken(db, 'qr-link')
+        return {
+          tokenData,
+          announcements,
+          lastPunchAt: lastPunch?.at ?? 0,
+        }
+      })
       return c.json({
-        ...(await currentOrNewQrToken(c.env.DB, 'qr-link')),
-        announcements,
-        lastPunchAt: lastPunch?.at ?? 0,
+        ...result.tokenData,
+        announcements: result.announcements,
+        lastPunchAt: result.lastPunchAt,
       })
     } catch (error) {
+      const status = (error as Error & { status?: number })?.status
+      if (status === 403) {
+        return c.json({ error: 'ลิงก์ QR ไม่ถูกต้องหรือถูกยกเลิกแล้ว' }, 403)
+      }
       console.error(
         JSON.stringify({
           level: 'warn',

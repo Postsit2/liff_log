@@ -4,6 +4,25 @@ import type { AttendanceRecord, DaySummary, PunchKind } from '../shared/types'
 const BANGKOK_OFFSET = 7 * 60 * 60 * 1000
 
 /** Bangkok calendar day for a timestamp, e.g. "2026-12-28". */
+export function isRetryableD1Error(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error)
+  return /network connection lost|D1_ERROR|fetch failed|timed out|timeout/i.test(message)
+}
+
+export async function retryD1<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
+  let lastError: unknown
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    try {
+      return await fn()
+    } catch (error) {
+      lastError = error
+      if (!isRetryableD1Error(error) || attempt === attempts - 1) throw error
+      await new Promise((resolve) => setTimeout(resolve, 100 * (attempt + 1)))
+    }
+  }
+  throw lastError
+}
+
 export const dayKeyOf = (at: number): string =>
   new Date(at + BANGKOK_OFFSET).toISOString().slice(0, 10)
 
