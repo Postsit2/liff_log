@@ -2,8 +2,18 @@ import { createRoot } from 'react-dom/client'
 import './style.css'
 
 if ('serviceWorker' in navigator) {
+  const hadController = !!navigator.serviceWorker.controller
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch(() => {})
+    navigator.serviceWorker.register('/sw.js').then((registration) => {
+      registration.update().catch(() => {})
+    }).catch(() => {})
+  })
+  let refreshing = false
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hadController && !refreshing) {
+      refreshing = true
+      window.location.reload()
+    }
   })
 }
 
