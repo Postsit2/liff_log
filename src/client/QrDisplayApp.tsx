@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 import { AlertCircle, Loader2, QrCode } from 'lucide-react'
-import QRCode from 'qrcode'
 import type { QrAnnouncement } from '../shared/types'
 import { fetchQrForDisplay } from './lib/api'
 import { messageOf } from './lib/format'
@@ -53,6 +52,7 @@ export function QrDisplayApp() {
         const next = await fetchQrForDisplay(key)
         if (cancelled) return
         if (next.token !== shownToken) {
+          const { default: QRCode } = await import('qrcode')
           const url = await QRCode.toDataURL(next.token, { width: 480, margin: 1 })
           if (cancelled) return
           shownToken = next.token

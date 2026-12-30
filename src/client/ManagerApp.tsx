@@ -11,7 +11,6 @@ import {
   Timer,
   Users,
 } from 'lucide-react'
-import QRCode from 'qrcode'
 import type {
   AttendanceStatus,
   QrAnnouncement,
@@ -710,6 +709,7 @@ function QrPanel({
         const next = await createQrToken(token)
         if (cancelled) return
         if (next.token !== shownToken) {
+          const { default: QRCode } = await import('qrcode')
           const url = await QRCode.toDataURL(next.token, { width: 320, margin: 1 })
           if (cancelled) return
           shownToken = next.token

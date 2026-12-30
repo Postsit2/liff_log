@@ -13,7 +13,6 @@ import {
   Users,
   X,
 } from 'lucide-react'
-import jsQR from 'jsqr'
 import type {
   AttendanceState,
   DaySummary,
@@ -95,12 +94,16 @@ function QrScanner({
   const [cameraError, setCameraError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
   const stopped = useRef(false)
+  const jsQRRef = useRef<any>(null)
   const onScanRef = useRef(onScan)
   const onCloseRef = useRef(onClose)
   onScanRef.current = onScan
   onCloseRef.current = onClose
 
   useEffect(() => {
+    void import('jsqr').then((module) => {
+      jsQRRef.current = module.default
+    })
     let stream: MediaStream | null = null
     let frame = 0
     let done = false
@@ -118,7 +121,10 @@ function QrScanner({
         canvas.height = Math.round(video.videoHeight * scale)
         context.drawImage(video, 0, 0, canvas.width, canvas.height)
         const image = context.getImageData(0, 0, canvas.width, canvas.height)
-        const result = jsQR(image.data, canvas.width, canvas.height, { inversionAttempts: 'dontInvert' })
+        const jsQR = jsQRRef.current
+        const result = jsQR
+          ? jsQR(image.data, canvas.width, canvas.height, { inversionAttempts: 'dontInvert' })
+          : null
         if (result?.data) {
           done = true
           onScanRef.current(result.data.trim())
