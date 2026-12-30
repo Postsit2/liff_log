@@ -513,10 +513,24 @@ test('QR check-in needs a fresh manager QR; auto mode skips it before 06:00 only
   ).json()) as { token: string; expiresAt: number }
   expect(issued.token.length).toBeGreaterThan(20)
   expect(issued.expiresAt).toBeGreaterThan(Date.now())
+  // While the token is valid and unused, asking again returns the same one.
+  const sameActive = (await (
+    await asBoss('/api/team/qr-token', 'POST', {})
+  ).json()) as { token: string }
+  expect(sameActive.token).toBe(issued.token)
   expect(
     (await asUser('qruser', { kind: 'in', noCamera: true, qrToken: issued.token })).status,
   ).toBe(201)
   expect((await asUser('qruser')).status).toBe(200)
+  // After a successful scan the token is consumed: reusing it fails and the
+  // manager page gets a fresh token on its next poll.
+  expect(
+    (await asUser('qruser2', { kind: 'in', noCamera: true, qrToken: issued.token })).status,
+  ).toBe(400)
+  const rotated = (await (
+    await asBoss('/api/team/qr-token', 'POST', {})
+  ).json()) as { token: string }
+  expect(rotated.token).not.toBe(issued.token)
 
   // Expired QR tokens are rejected.
   const expired = (await (
@@ -607,23 +621,121 @@ test('QR check-in needs a fresh manager QR; auto mode skips it before 06:00 only
   expect(resetBody.key).not.toBe(linkBody.key)
   expect((await call(`/api/qr?key=${linkBody.key}`)).status).toBe(403)
   expect((await call(`/api/qr?key=${resetBody.key}`)).status).toBe(200)
-  // Announcement text under the QR is saved by a manager and served with the link.
+  // Announcements under the QR: managers can mark some as "must acknowledge".
   expect(
-    (await asBoss('/api/team/settings', 'PUT', { qrAnnouncement: '  วันนี้ประชุม 10:00 น.  ' })).status,
+    (
+      await asBoss('/api/team/settings', 'PUT', {
+        qrAnnouncements: [
+          { id: 'a1', text: '  วันนี้ประชุม 10:00 น.  ', requireAck: false },
+          { id: 'a2', text: 'ตรวจเครื่องแบบก่อนเข้างาน', requireAck: true },
+        ],
+      })
+    ).status,
   ).toBe(200)
-  expect((await asBoss('/api/team/settings', 'PUT', { qrAnnouncement: 123 })).status).toBe(400)
+  expect((await asBoss('/api/team/settings', 'PUT', { qrAnnouncements: 'x' })).status).toBe(400)
   expect(
-    (await asBoss('/api/team/settings', 'PUT', { qrAnnouncement: 'x'.repeat(501) })).status,
+    (
+      await asBoss('/api/team/settings', 'PUT', {
+        qrAnnouncements: [{ id: 'x', text: 'ok', requireAck: 'yes' }],
+      })
+    ).status,
+  ).toBe(400)
+  expect(
+    (
+      await asBoss('/api/team/settings', 'PUT', {
+        qrAnnouncements: [{ id: 'x', text: 'x'.repeat(501), requireAck: false }],
+      })
+    ).status,
+  ).toBe(400)
+  expect(
+    (
+      await asBoss('/api/team/settings', 'PUT', {
+        qrAnnouncements: Array.from({ length: 11 }, (_, i) => ({
+          id: `m${i}`,
+          text: `ข้อความ ${i}`,
+          requireAck: false,
+        })),
+      })
+    ).status,
   ).toBe(400)
   const withNote = (await (await call(`/api/qr?key=${resetBody.key}`)).json()) as {
-    announcement?: string
+    announcements?: { id: string; text: string; requireAck: boolean }[]
   }
-  expect(withNote.announcement).toBe('วันนี้ประชุม 10:00 น.')
-  const reportWithNote = (await (await asBoss('/api/team')).json()) as { qrAnnouncement?: string }
-  expect(reportWithNote.qrAnnouncement).toBe('วันนี้ประชุม 10:00 น.')
-  const stateWithNote = (await (await asUser('qruser')).json()) as { qrAnnouncement?: string }
-  expect(stateWithNote.qrAnnouncement).toBe('วันนี้ประชุม 10:00 น.')
-  expect((await asBoss('/api/team/settings', 'PUT', { qrAnnouncement: '' })).status).toBe(200)
+  expect(withNote.announcements).toEqual([
+    { id: 'a1', text: 'วันนี้ประชุม 10:00 น.', requireAck: false },
+    { id: 'a2', text: 'ตรวจเครื่องแบบก่อนเข้างาน', requireAck: true },
+  ])
+  const reportWithNote = (await (await asBoss('/api/team')).json()) as {
+    qrAnnouncements?: { id: string; text: string; requireAck: boolean }[]
+  }
+  expect(reportWithNote.qrAnnouncements?.length).toBe(2)
+  const stateWithNote = (await (await asUser('qruser')).json()) as {
+    announcements?: { id: string; text: string; requireAck: boolean; acked: boolean }[]
+  }
+  expect(stateWithNote.announcements?.map((item) => [item.id, item.acked])).toEqual([
+    ['a1', false],
+    ['a2', false],
+  ])
+
+  // Check-in is blocked until the required announcement is acknowledged.
+  expect((await asBoss('/api/team/settings', 'PUT', { qrMode: 'on' })).status).toBe(200)
+  const noteToken = (await (
+    await asBoss('/api/team/qr-token', 'POST', {})
+  ).json()) as { token: string }
+  const notePunch = {
+    kind: 'in',
+    noCamera: true,
+    lat: 13.7563,
+    lon: 100.5018,
+    qrToken: noteToken.token,
+  }
+  expect((await asUser('qrnoteuser', notePunch)).status).toBe(400)
+  expect(
+    (await call('/api/announcements/ack', 'qrnoteuser', 'POST', { ids: ['nope'] })).status,
+  ).toBe(200)
+  expect((await asUser('qrnoteuser', notePunch)).status).toBe(400)
+  const ackResponse = await call('/api/announcements/ack', 'qrnoteuser', 'POST', {
+    ids: ['a2'],
+  })
+  expect(ackResponse.status).toBe(200)
+  const ackBody = (await ackResponse.json()) as {
+    announcements: { id: string; acked: boolean }[]
+  }
+  expect(ackBody.announcements.map((item) => [item.id, item.acked])).toEqual([
+    ['a1', false],
+    ['a2', true],
+  ])
+  expect((await asUser('qrnoteuser', notePunch)).status).toBe(201)
+  expect(
+    (await asBoss('/api/team/settings', 'PUT', { qrAnnouncements: [] })).status,
+  ).toBe(200)
+
+  // Manager LINE ids can be added from the dashboard and work right away.
+  const mgrGet = await asBoss('/api/admin/manager-ids')
+  expect(mgrGet.status).toBe(200)
+  const mgrBody = (await mgrGet.json()) as { ids: string[]; envCount: number }
+  expect(mgrBody.ids).toEqual([])
+  expect(mgrBody.envCount).toBe(1)
+  expect(
+    (await asBoss('/api/admin/manager-ids', 'PUT', { ids: ['bad id with space'] })).status,
+  ).toBe(400)
+  expect((await call('/api/admin/manager-ids', 'newmanager')).status).toBe(403)
+  const savedManagers = await asBoss('/api/admin/manager-ids', 'PUT', {
+    ids: ['U1234567890abcdef1234567890abcdef', 'U1234567890abcdef1234567890abcdef'],
+  })
+  expect(savedManagers.status).toBe(200)
+  expect(((await savedManagers.json()) as { ids: string[] }).ids).toEqual([
+    'U1234567890abcdef1234567890abcdef',
+  ])
+  expect((await call('/api/admin/manager-ids', 'U1234567890abcdef1234567890abcdef')).status).toBe(
+    200,
+  )
+  expect((await call('/api/admin/manager-ids', 'plainuser')).status).toBe(403)
+  const clearedManagers = await asBoss('/api/admin/manager-ids', 'PUT', { ids: [] })
+  expect(clearedManagers.status).toBe(200)
+  expect((await call('/api/admin/manager-ids', 'U1234567890abcdef1234567890abcdef')).status).toBe(
+    403,
+  )
 
   // Reset to off so later runs start from the default.
   expect((await asBoss('/api/team/settings', 'PUT', { qrMode: 'off' })).status).toBe(200)

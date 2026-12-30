@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AlertCircle, Loader2, QrCode } from 'lucide-react'
 import QRCode from 'qrcode'
+import type { QrAnnouncement } from '../shared/types'
 import { fetchQrForDisplay } from './lib/api'
 import { messageOf } from './lib/format'
 
@@ -13,31 +14,69 @@ export function QrDisplayApp() {
   const key = new URLSearchParams(window.location.search).get('key') || ''
   const [dataUrl, setDataUrl] = useState<string | null>(null)
   const [expiresAt, setExpiresAt] = useState(0)
-  const [announcement, setAnnouncement] = useState('')
+  const [announcements, setAnnouncements] = useState<QrAnnouncement[]>([])
   const [error, setError] = useState<string | null>(null)
   const [now, setNow] = useState(() => Date.now())
+  const lastPunchRef = useRef(0)
+  const audioRef = useRef<HTMLAudioElement | null>(null)
 
   useEffect(() => {
     if (!key) {
       setError('ลิงก์ QR ไม่ถูกต้องหรือถูกยกเลิกแล้ว')
       return
     }
+    const audio = new Audio('/success.mp3')
+    audio.preload = 'auto'
+    audioRef.current = audio
+    const unlock = () => {
+      const a = audioRef.current
+      if (!a) return
+      a.muted = true
+      a.play()
+        .then(() => {
+          a.pause()
+          a.currentTime = 0
+          a.muted = false
+        })
+        .catch(() => {
+          a.muted = false
+        })
+    }
+    window.addEventListener('click', unlock, { once: true })
+    window.addEventListener('touchstart', unlock, { once: true })
+
     let cancelled = false
     let timer = 0
+    let shownToken = ''
     const refresh = async () => {
       try {
         const next = await fetchQrForDisplay(key)
-        const url = await QRCode.toDataURL(next.token, { width: 480, margin: 1 })
         if (cancelled) return
-        setDataUrl(url)
+        if (next.token !== shownToken) {
+          const url = await QRCode.toDataURL(next.token, { width: 480, margin: 1 })
+          if (cancelled) return
+          shownToken = next.token
+          setDataUrl(url)
+        }
         setExpiresAt(next.expiresAt)
-        setAnnouncement(next.announcement ?? '')
+        setAnnouncements(next.announcements ?? [])
+        const nextPunch = next.lastPunchAt ?? 0
+        if (lastPunchRef.current && nextPunch > lastPunchRef.current) {
+          const a = audioRef.current
+          if (a) {
+            a.currentTime = 0
+            a.volume = 1
+            a.play().catch(() => {})
+          }
+        }
+        lastPunchRef.current = nextPunch
         setError(null)
-        timer = window.setTimeout(refresh, 45_000)
+        // Poll often so the QR rotates right after an employee scans it.
+        timer = window.setTimeout(refresh, 2_000)
       } catch (caught) {
         if (cancelled) return
         setError(messageOf(caught))
-        timer = window.setTimeout(refresh, 10_000)
+        timer = window.setTimeout(refresh, 5_000)
       }
     }
     void refresh()
@@ -46,6 +85,8 @@ export function QrDisplayApp() {
       cancelled = true
       window.clearTimeout(timer)
       window.clearInterval(tick)
+      window.removeEventListener('click', unlock)
+      window.removeEventListener('touchstart', unlock)
     }
   }, [key])
 
@@ -77,11 +118,23 @@ export function QrDisplayApp() {
                 <Loader2 className="size-7 animate-spin text-slate-300" />
               )}
             </div>
-            {announcement && (
-              <div className="mt-4 rounded-2xl border border-emerald-100 bg-emerald-50/70 px-4 py-3 text-left">
-                <p className="whitespace-pre-line text-[13px] font-bold leading-relaxed text-emerald-900">
-                  {announcement}
-                </p>
+            {announcements.length > 0 && (
+              <div className="mt-4 space-y-2 text-left">
+                {announcements.map((item) => (
+                  <div
+                    key={item.id}
+                    className="rounded-2xl border border-emerald-100 bg-emerald-50/70 px-4 py-3"
+                  >
+                    <p className="whitespace-pre-line text-[13px] font-bold leading-relaxed text-emerald-900">
+                      {item.text}
+                    </p>
+                    {item.requireAck && (
+                      <p className="mt-1 text-[10.5px] font-bold text-amber-600">
+                        * ต้องกดรับทราบในหน้าเว็บก่อนสแกน
+                      </p>
+                    )}
+                  </div>
+                ))}
               </div>
             )}
             <p className="mt-3 text-[12.5px] font-semibold text-slate-500">

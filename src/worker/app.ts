@@ -53,8 +53,51 @@ const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/
 const WORK_START_KEY = 'work_start'
 const QR_MODE_KEY = 'qr_mode'
 const QR_DISPLAY_KEY_KEY = 'qr_display_key'
+const QR_ANNOUNCEMENTS_KEY = 'qr_announcements'
 const QR_ANNOUNCEMENT_KEY = 'qr_announcement'
 const QR_ANNOUNCEMENT_MAX = 500
+const QR_ANNOUNCEMENT_MAX_ITEMS = 10
+
+type Announcement = { id: string; text: string; requireAck: boolean }
+
+/** Reads the announcement list; falls back to the old single-text setting. */
+function parseAnnouncements(raw: string | null, legacy: string | null): Announcement[] {
+  if (raw) {
+    try {
+      const parsed: unknown = JSON.parse(raw)
+      if (Array.isArray(parsed)) {
+        return parsed.flatMap((item) => {
+          if (!item || typeof item !== 'object') return []
+          const record = item as Record<string, unknown>
+          if (typeof record.id !== 'string' || typeof record.text !== 'string') return []
+          const text = record.text.trim()
+          if (!text) return []
+          return [{ id: record.id, text, requireAck: record.requireAck === true }]
+        })
+      }
+    } catch {
+      // Fall through to the legacy setting.
+    }
+  }
+  const text = legacy?.trim()
+  return text ? [{ id: 'legacy', text, requireAck: false }] : []
+}
+
+async function readAnnouncements(db: D1Database): Promise<Announcement[]> {
+  const [raw, legacy] = await Promise.all([
+    getSetting(db, QR_ANNOUNCEMENTS_KEY),
+    getSetting(db, QR_ANNOUNCEMENT_KEY),
+  ])
+  return parseAnnouncements(raw, legacy)
+}
+
+async function ackedAnnouncementIds(db: D1Database, userId: string): Promise<Set<string>> {
+  const result = await db
+    .prepare('SELECT announcement_id FROM qr_announcement_acks WHERE owner_sub = ? AND day = ?')
+    .bind(userId, dayKeyOf(Date.now()))
+    .all<{ announcement_id: string }>()
+  return new Set(result.results.map((row) => row.announcement_id))
+}
 const QR_TOKEN_TTL_MS = 60_000
 const AUTO_QR_FREE_BEFORE_MINUTES = 6 * 60
 const BANGKOK_OFFSET = 7 * 60 * 60 * 1000
@@ -195,6 +238,38 @@ async function issueQrToken(
   return { token, expiresAt }
 }
 
+const MANAGER_IDS_KEY = 'manager_line_ids'
+
+/** Manager LINE ids added from the dashboard (stored in D1 settings). */
+async function readStoredManagerIds(db?: D1Database | null): Promise<string[]> {
+  if (!db) return []
+  try {
+    const raw = await getSetting(db, MANAGER_IDS_KEY)
+    if (!raw) return []
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter((item): item is string => typeof item === 'string' && item.length > 0)
+  } catch {
+    return []
+  }
+}
+
+/** Returns the active QR token, or creates a new one when none is valid. */
+async function currentOrNewQrToken(
+  db: D1Database,
+  createdBy: string,
+): Promise<{ token: string; expiresAt: number }> {
+  const now = Date.now()
+  const active = await db
+    .prepare(
+      'SELECT token, expires_at FROM qr_codes WHERE expires_at > ? ORDER BY created_at DESC LIMIT 1',
+    )
+    .bind(now)
+    .first<{ token: string; expires_at: number }>()
+  if (active) return { token: active.token, expiresAt: active.expires_at }
+  return issueQrToken(db, createdBy)
+}
+
 async function isManagerOrOwner(
   request: Request,
   user: AttendanceUser,
@@ -204,6 +279,7 @@ async function isManagerOrOwner(
   if (identityMode(request, env) === 'preview') return true
   if (user.id === 'Uc44608914d67ace8f07dd7e678efcfcd') return true
   if (managerIds(env).includes(user.id)) return true
+  if (db && (await readStoredManagerIds(db)).includes(user.id)) return true
   if (!db) return false
   const row = await db
     .prepare('SELECT shift FROM employees WHERE owner_sub = ?')
@@ -292,7 +368,7 @@ const buildTeamReport = async (
 ): Promise<TeamReport> => {
   const monthStartMs = Date.parse(`${month}-01T00:00:00+07:00`)
   const monthEndMs = Date.parse(`${lastDayOfMonth(month)}T23:59:59+07:00`)
-  const [employees, monthRows, leaveRows, holidayRows, auditRows, savedStart, officeLat, officeLon, officeRadius, savedShifts, savedQrMode, savedQrAnnouncement] =
+  const [employees, monthRows, leaveRows, holidayRows, auditRows, savedStart, officeLat, officeLon, officeRadius, savedShifts, savedQrMode, savedQrAnnouncements, savedLegacyAnnouncement] =
     await Promise.all([
       db
         .prepare('SELECT owner_sub, name, picture, shift FROM employees ORDER BY name')
@@ -321,6 +397,7 @@ const buildTeamReport = async (
       getSetting(db, 'office_radius'),
       getSetting(db, 'shift_configs'),
       getSetting(db, QR_MODE_KEY),
+      getSetting(db, QR_ANNOUNCEMENTS_KEY),
       getSetting(db, QR_ANNOUNCEMENT_KEY),
     ])
 
@@ -518,7 +595,7 @@ const buildTeamReport = async (
     mode,
     workStart,
     qrMode: readQrMode(savedQrMode),
-    qrAnnouncement: savedQrAnnouncement ?? '',
+    qrAnnouncements: parseAnnouncements(savedQrAnnouncements, savedLegacyAnnouncement),
     office: {
       lat: officeLat ? Number(officeLat) : null,
       lon: officeLon ? Number(officeLon) : null,
@@ -650,7 +727,8 @@ export function createApp(authenticate: Authenticate = currentUser) {
       .bind(user.id)
       .first<{ shift: string | null }>()
     const qr = await readQrSettings(db)
-    const qrAnnouncement = (await getSetting(db, QR_ANNOUNCEMENT_KEY)) ?? ''
+    const announcements = await readAnnouncements(db)
+    const acked = await ackedAnnouncementIds(db, user.id)
     return {
       user,
       mode: identityMode(c.req.raw, c.env),
@@ -659,7 +737,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
       days,
       qrRequired: qrRequiredFor(qr, 'in', Date.now()),
       qrMode: qr.mode,
-      qrAnnouncement,
+      announcements: announcements.map((item) => ({ ...item, acked: acked.has(item.id) })),
     }
   }
 
@@ -783,6 +861,16 @@ export function createApp(authenticate: Authenticate = currentUser) {
     if (parsed.kind === 'out' && !isOpen)
       return c.json({ error: 'ยังไม่มีเวลาเข้างาน กรุณาลงเวลาเข้างานก่อน' }, 409)
 
+    // Announcements marked "must acknowledge" block check-in until accepted.
+    if (parsed.kind === 'in') {
+      const required = (await readAnnouncements(db)).filter((item) => item.requireAck)
+      if (required.length) {
+        const acked = await ackedAnnouncementIds(db, user.id)
+        if (required.some((item) => !acked.has(item.id)))
+          return c.json({ error: 'กรุณากดรับทราบประกาศก่อนลงเวลาเข้างาน' }, 400)
+      }
+    }
+
     // QR check-in: a manager shows a rotating QR that the employee scans.
     const qr = await readQrSettings(db)
     if (qrRequiredFor(qr, parsed.kind, Date.now())) {
@@ -833,6 +921,10 @@ export function createApp(authenticate: Authenticate = currentUser) {
       .run()
     await upsertEmployee(db, user.id, user.name, user.picture)
     await insertAudit(db, user.id, `punch_${parsed.kind}`, photoKey)
+    // A QR token is single use: consume it so the manager screen rotates
+    // to a fresh code right after a successful scan.
+    if (parsed.qrToken)
+      await db.prepare('DELETE FROM qr_codes WHERE token = ?').bind(parsed.qrToken).run()
 
       console.log(
         JSON.stringify({
@@ -1181,7 +1273,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
       'officeLon',
       'officeRadius',
       'qrMode',
-      'qrAnnouncement',
+      'qrAnnouncements',
     ])
     if (Object.keys(record).some((key) => !allowed.has(key)))
       return c.json({ error: 'ข้อมูลการตั้งค่าไม่ถูกต้อง' }, 400)
@@ -1222,23 +1314,116 @@ export function createApp(authenticate: Authenticate = currentUser) {
       await setSetting(db, QR_MODE_KEY, record.qrMode)
       await insertAudit(db, user.id, 'qr_mode_changed', record.qrMode)
     }
-    if (record.qrAnnouncement !== undefined) {
-      if (typeof record.qrAnnouncement !== 'string')
-        return c.json({ error: 'ข้อความประกาศไม่ถูกต้อง' }, 400)
-      const text = record.qrAnnouncement.trim()
-      if (text.length > QR_ANNOUNCEMENT_MAX)
-        return c.json({ error: `ข้อความประกาศยาวเกิน ${QR_ANNOUNCEMENT_MAX} ตัวอักษร` }, 400)
-      await setSetting(db, QR_ANNOUNCEMENT_KEY, text)
-      await insertAudit(db, user.id, 'qr_announcement_changed', text || null)
+    if (record.qrAnnouncements !== undefined) {
+      if (!Array.isArray(record.qrAnnouncements))
+        return c.json({ error: 'ข้อมูลประกาศไม่ถูกต้อง' }, 400)
+      if (record.qrAnnouncements.length > QR_ANNOUNCEMENT_MAX_ITEMS)
+        return c.json({ error: `เพิ่มประกาศได้ไม่เกิน ${QR_ANNOUNCEMENT_MAX_ITEMS} รายการ` }, 400)
+      const items: Announcement[] = []
+      const seen = new Set<string>()
+      for (const entry of record.qrAnnouncements) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry))
+          return c.json({ error: 'ข้อมูลประกาศไม่ถูกต้อง' }, 400)
+        const item = entry as Record<string, unknown>
+        if (typeof item.text !== 'string') return c.json({ error: 'ข้อความประกาศไม่ถูกต้อง' }, 400)
+        const text = item.text.trim()
+        if (!text) continue
+        if (text.length > QR_ANNOUNCEMENT_MAX)
+          return c.json({ error: `ข้อความประกาศยาวเกิน ${QR_ANNOUNCEMENT_MAX} ตัวอักษร` }, 400)
+        if (typeof item.requireAck !== 'boolean')
+          return c.json({ error: 'ค่าต้องกดรับทราบไม่ถูกต้อง' }, 400)
+        let id = typeof item.id === 'string' && item.id ? item.id.slice(0, 64) : crypto.randomUUID()
+        if (seen.has(id)) id = crypto.randomUUID()
+        seen.add(id)
+        items.push({ id, text, requireAck: item.requireAck })
+      }
+      await setSetting(db, QR_ANNOUNCEMENTS_KEY, JSON.stringify(items))
+      await insertAudit(
+        db,
+        user.id,
+        'qr_announcements_changed',
+        items.map((item) => item.text).join(' | ').slice(0, 500) || null,
+      )
     }
 
     return c.json({ ok: true })
   })
 
+  /* ---------------------- manager LINE ids (dashboard) ---------------------- */
+
+  app.get('/api/admin/manager-ids', async (c) => {
+    const denied = await guard(c, authenticate, 'admin')
+    if (denied) return denied
+    return c.json({
+      ids: await readStoredManagerIds(c.get('db')),
+      envCount: managerIds(c.env).length,
+    })
+  })
+
+  app.put('/api/admin/manager-ids', async (c) => {
+    const denied = await guard(c, authenticate, 'admin')
+    if (denied) return denied
+    const body: unknown = await c.req.json().catch(() => null)
+    if (!body || typeof body !== 'object' || Array.isArray(body))
+      return c.json({ error: 'ข้อมูลไม่ถูกต้อง' }, 400)
+    const rawIds = (body as Record<string, unknown>).ids
+    if (!Array.isArray(rawIds)) return c.json({ error: 'ข้อมูลไม่ถูกต้อง' }, 400)
+    if (rawIds.length > 50) return c.json({ error: 'เพิ่มผู้จัดการได้ไม่เกิน 50 คน' }, 400)
+    const ids: string[] = []
+    for (const raw of rawIds) {
+      if (typeof raw !== 'string') return c.json({ error: 'LINE ID ไม่ถูกต้อง' }, 400)
+      const id = raw.trim()
+      if (!/^[A-Za-z0-9._-]{4,64}$/.test(id))
+        return c.json({ error: 'LINE ID ไม่ถูกต้อง (ต้องเป็นตัวอักษรหรือตัวเลข ไม่มีช่องว่าง)' }, 400)
+      if (!ids.includes(id)) ids.push(id)
+    }
+    const db = c.get('db')
+    await setSetting(db, MANAGER_IDS_KEY, JSON.stringify(ids))
+    await insertAudit(
+      db,
+      c.get('user').id,
+      'manager_ids_changed',
+      ids.join(', ').slice(0, 500) || null,
+    )
+    return c.json({ ids })
+  })
+
   /* --------------------------- QR check-in (manager) ------------------------ */
 
+  /** Records that the employee accepted the required announcements today. */
+  app.post('/api/announcements/ack', async (c) => {
+    const denied = await guard(c, authenticate, 'auth')
+    if (denied) return denied
+    const body: unknown = await c.req.json().catch(() => null)
+    if (!body || typeof body !== 'object' || Array.isArray(body))
+      return c.json({ error: 'ข้อมูลไม่ถูกต้อง' }, 400)
+    const ids = (body as Record<string, unknown>).ids
+    if (!Array.isArray(ids)) return c.json({ error: 'ข้อมูลไม่ถูกต้อง' }, 400)
+    const db = c.get('db')
+    const user = c.get('user')
+    const required = new Set(
+      (await readAnnouncements(db)).filter((item) => item.requireAck).map((item) => item.id),
+    )
+    const day = dayKeyOf(Date.now())
+    for (const id of ids) {
+      if (typeof id !== 'string' || !required.has(id)) continue
+      await db
+        .prepare(
+          `INSERT INTO qr_announcement_acks (owner_sub, announcement_id, day, acked_at) VALUES (?, ?, ?, ?)
+           ON CONFLICT(owner_sub, announcement_id, day) DO UPDATE SET acked_at = excluded.acked_at`,
+        )
+        .bind(user.id, id, day, Date.now())
+        .run()
+    }
+    const announcements = await readAnnouncements(db)
+    const acked = await ackedAnnouncementIds(db, user.id)
+    return c.json({
+      announcements: announcements.map((item) => ({ ...item, acked: acked.has(item.id) })),
+    })
+  })
+
   app.post('/api/team/qr-token', async (c) => {
-    const issued = await issueQrToken(c.get('db'), c.get('user').id)
+    const issued = await currentOrNewQrToken(c.get('db'), c.get('user').id)
     return c.json(issued)
   })
 
@@ -1273,10 +1458,15 @@ export function createApp(authenticate: Authenticate = currentUser) {
     const saved = await getSetting(c.env.DB, QR_DISPLAY_KEY_KEY)
     if (!saved || !key || key !== saved)
       return c.json({ error: 'ลิงก์ QR ไม่ถูกต้องหรือถูกยกเลิกแล้ว' }, 403)
-    const announcement = (await getSetting(c.env.DB, QR_ANNOUNCEMENT_KEY)) ?? ''
+    const announcements = await readAnnouncements(c.env.DB)
+    const lastPunch = await c.env.DB
+      .prepare('SELECT MAX(at) AS at FROM attendance WHERE day = ?')
+      .bind(dayKeyOf(Date.now()))
+      .first<{ at: number | null }>()
     return c.json({
-      ...(await issueQrToken(c.env.DB, 'qr-link')),
-      announcement,
+      ...(await currentOrNewQrToken(c.env.DB, 'qr-link')),
+      announcements,
+      lastPunchAt: lastPunch?.at ?? 0,
     })
   })
 

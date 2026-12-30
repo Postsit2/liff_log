@@ -1,6 +1,8 @@
 import type {
   AttendanceState,
   PunchKind,
+  QrAnnouncement,
+  QrAnnouncementView,
   Session,
   TeamReport,
 } from '../../shared/types'
@@ -218,20 +220,41 @@ export async function resetQrDisplayLink(
 /** Public feed for the QR display page (/qr?key=...); no login needed. */
 export async function fetchQrForDisplay(
   key: string,
-): Promise<{ token: string; expiresAt: number; announcement?: string }> {
+): Promise<{
+  token: string
+  expiresAt: number
+  announcements?: QrAnnouncement[]
+  lastPunchAt?: number
+}> {
   const response = await fetch(`/api/qr?key=${encodeURIComponent(key)}`)
-  return readJson<{ token: string; expiresAt: number; announcement?: string }>(response)
+  return readJson<{
+    token: string
+    expiresAt: number
+    announcements?: QrAnnouncement[]
+    lastPunchAt?: number
+  }>(response)
 }
 
-export async function saveQrAnnouncement(
+export async function saveQrAnnouncements(
   token: string | null,
-  qrAnnouncement: string,
+  qrAnnouncements: QrAnnouncement[],
 ): Promise<void> {
   const response = await fetch(
     '/api/team/settings',
-    request(token, { method: 'PUT', body: JSON.stringify({ qrAnnouncement }) }),
+    request(token, { method: 'PUT', body: JSON.stringify({ qrAnnouncements }) }),
   )
   await readJson<{ ok: boolean }>(response)
+}
+
+export async function ackAnnouncements(
+  token: string | null,
+  ids: string[],
+): Promise<{ announcements: QrAnnouncementView[] }> {
+  const response = await fetch(
+    '/api/announcements/ack',
+    request(token, { method: 'POST', body: JSON.stringify({ ids }) }),
+  )
+  return readJson<{ announcements: QrAnnouncementView[] }>(response)
 }
 
 export async function saveQrMode(
@@ -261,6 +284,24 @@ export async function saveOfficeSettings(
     }),
   )
   await readJson<{ ok: boolean }>(response)
+}
+
+export async function getManagerIds(
+  token: string | null,
+): Promise<{ ids: string[]; envCount: number }> {
+  const response = await fetch('/api/admin/manager-ids', request(token))
+  return readJson<{ ids: string[]; envCount: number }>(response)
+}
+
+export async function saveManagerIds(
+  token: string | null,
+  ids: string[],
+): Promise<{ ids: string[] }> {
+  const response = await fetch(
+    '/api/admin/manager-ids',
+    request(token, { method: 'PUT', body: JSON.stringify({ ids }) }),
+  )
+  return readJson<{ ids: string[] }>(response)
 }
 
 export type AuditEntry = {

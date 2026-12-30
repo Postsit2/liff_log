@@ -99,6 +99,13 @@ const schema = [
     created_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS qr_codes_expires ON qr_codes(expires_at)`,
+  `CREATE TABLE IF NOT EXISTS qr_announcement_acks (
+    owner_sub TEXT NOT NULL,
+    announcement_id TEXT NOT NULL,
+    day TEXT NOT NULL,
+    acked_at INTEGER NOT NULL,
+    PRIMARY KEY (owner_sub, announcement_id, day)
+  )`,
 ]
 
 const ready = new WeakMap<D1Database, Promise<void>>()

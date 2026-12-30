@@ -36,6 +36,8 @@ import {
   saveEmployee as saveEmployeeApi,
   deleteEmployee as deleteEmployeeApi,
   getNewEmployeeCount,
+  getManagerIds,
+  saveManagerIds,
   acknowledgeNewEmployees,
   deleteHoliday,
   saveHoliday,
@@ -662,6 +664,10 @@ export function DashboardApp() {
   const [officeLon, setOfficeLon] = useState('')
   const [officeRadius, setOfficeRadius] = useState('100')
   const [savingOffice, setSavingOffice] = useState(false)
+  const [managerIds, setManagerIds] = useState<string[]>([])
+  const [managerEnvCount, setManagerEnvCount] = useState(0)
+  const [managerIdInput, setManagerIdInput] = useState('')
+  const [savingManagers, setSavingManagers] = useState(false)
   const [audit, setAudit] = useState<
     { id: string; actor: string; action: string; detail: string | null; at: number }[]
   >([])
@@ -752,6 +758,13 @@ export function DashboardApp() {
         // ignore
       }
       try {
+        const managers = await getManagerIds(token)
+        setManagerIds(managers.ids)
+        setManagerEnvCount(managers.envCount)
+      } catch {
+        // ignore
+      }
+      try {
         setHolidays(await getHolidays(token, month))
       } catch {
         // ignore
@@ -812,6 +825,34 @@ export function DashboardApp() {
       .catch((caught) => setError(messageOf(caught)))
       .finally(() => setSavingOffice(false))
   }, [officeLat, officeLon, officeRadius, token, load])
+
+  const saveManagers = useCallback(
+    async (next: string[]) => {
+      setSavingManagers(true)
+      setError(null)
+      try {
+        const saved = await saveManagerIds(token, next)
+        setManagerIds(saved.ids)
+      } catch (caught) {
+        setError(messageOf(caught))
+      } finally {
+        setSavingManagers(false)
+      }
+    },
+    [token],
+  )
+
+  const addManagerIds = useCallback(() => {
+    const idList = managerIdInput
+      .split(/[\s,]+/)
+      .map((value) => value.trim())
+      .filter(Boolean)
+    if (!idList.length) return
+    const next = [...managerIds]
+    for (const id of idList) if (!next.includes(id)) next.push(id)
+    setManagerIdInput('')
+    void saveManagers(next)
+  }, [managerIdInput, managerIds, saveManagers])
 
   const toggleLeave = useCallback(
     async (member: TeamMember) => {
@@ -984,7 +1025,7 @@ export function DashboardApp() {
               หน้านี้สำหรับหัวหน้าทีมเท่านั้น
             </p>
             <p className="mx-auto mt-1.5 max-w-[380px] text-[12px] leading-[1.8] text-slate-500">
-              ให้ผู้ดูแลระบบเพิ่ม LINE user id ของคุณในค่า MANAGER_LINE_IDS ก่อน
+              ให้ผู้ดูแลระบบเพิ่ม LINE user id ของคุณในเมนู "ผู้จัดการ (LINE ID)" ในหน้า /dashboard ก่อน
             </p>
             <p className="mx-auto mt-3 w-fit max-w-full rounded-xl bg-slate-50 px-3 py-2 text-[11px] font-semibold text-slate-500">
               <span className="text-slate-400">LINE user id: </span>
@@ -1119,6 +1160,70 @@ export function DashboardApp() {
                   </button>
                 </div>
               </div>
+            </section>
+
+            <section className="mt-4 rounded-[24px] border border-white bg-white/85 p-3.5 shadow-[0_20px_50px_-44px_rgba(15,23,42,0.4)] backdrop-blur-xl">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-[12.5px] font-extrabold text-slate-700">
+                    ผู้จัดการ (LINE ID)
+                  </h2>
+                  <p className="mt-0.5 text-[10.5px] font-medium leading-relaxed text-slate-400">
+                    เพิ่ม LINE user id ของพนักงานที่จะให้สิทธิ์ดูและจัดการทีม (หน้า /manager และ /dashboard) มีผลทันทีไม่ต้อง deploy ใหม่
+                  </p>
+                </div>
+                {savingManagers && <Loader2 className="size-4 animate-spin text-slate-300" />}
+              </div>
+              <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                {managerIds.length === 0 ? (
+                  <span className="text-[11px] font-medium text-slate-400">
+                    ยังไม่มีผู้จัดการที่เพิ่มจากหน้านี้
+                  </span>
+                ) : (
+                  managerIds.map((id) => (
+                    <span
+                      key={id}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 py-1 pl-2.5 pr-1 text-[11px] font-bold text-emerald-700"
+                    >
+                      {id}
+                      <button
+                        type="button"
+                        disabled={savingManagers}
+                        aria-label={`ลบ ${id}`}
+                        onClick={() => {
+                          if (!window.confirm(`ลบผู้จัดการ ${id} ?`)) return
+                          void saveManagers(managerIds.filter((item) => item !== id))
+                        }}
+                        className="flex size-4 items-center justify-center rounded-full bg-emerald-200/70 text-[10px] font-extrabold text-emerald-800"
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))
+                )}
+              </div>
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={managerIdInput}
+                  onChange={(event) => setManagerIdInput(event.target.value)}
+                  placeholder="วาง LINE user id เช่น U1234abcd..."
+                  className="h-10 min-w-[200px] flex-1 rounded-xl border border-slate-200 bg-white px-3 text-[12.5px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
+                />
+                <button
+                  type="button"
+                  disabled={savingManagers || !managerIdInput.trim()}
+                  onClick={addManagerIds}
+                  className="h-10 rounded-xl bg-[#06C755] px-4 text-[12px] font-extrabold text-white transition hover:bg-[#05b34c] disabled:opacity-60"
+                >
+                  เพิ่มผู้จัดการ
+                </button>
+              </div>
+              {managerEnvCount > 0 && (
+                <p className="mt-2 text-[10.5px] font-medium text-slate-400">
+                  มีผู้จัดการจากค่าตั้งระบบ (MANAGER_LINE_IDS) อีก {managerEnvCount} คน ซึ่งแก้ไขจากหน้านี้ไม่ได้
+                </p>
+              )}
             </section>
 
             <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">

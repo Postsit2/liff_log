@@ -14,6 +14,7 @@ import {
 import QRCode from 'qrcode'
 import type {
   AttendanceStatus,
+  QrAnnouncement,
   Session,
   TeamMember,
   TeamReport,
@@ -43,7 +44,7 @@ import {
   saveOfficeSettings,
   saveWorkStart,
   saveQrMode,
-  saveQrAnnouncement,
+  saveQrAnnouncements,
   createQrToken,
   getQrDisplayLink,
   resetQrDisplayLink,
@@ -673,11 +674,11 @@ function AnomalySection({ report }: { report: TeamReport | null }) {
 
 function QrPanel({
   token,
-  announcement,
+  announcements,
   onClose,
 }: {
   token: string | null
-  announcement: string
+  announcements: QrAnnouncement[]
   onClose: () => void
 }) {
   const [dataUrl, setDataUrl] = useState<string | null>(null)
@@ -703,15 +704,21 @@ function QrPanel({
   useEffect(() => {
     let cancelled = false
     let timer = 0
+    let shownToken = ''
     const refresh = async () => {
       try {
         const next = await createQrToken(token)
-        const url = await QRCode.toDataURL(next.token, { width: 320, margin: 1 })
         if (cancelled) return
-        setDataUrl(url)
+        if (next.token !== shownToken) {
+          const url = await QRCode.toDataURL(next.token, { width: 320, margin: 1 })
+          if (cancelled) return
+          shownToken = next.token
+          setDataUrl(url)
+        }
         setExpiresAt(next.expiresAt)
         setError(null)
-        timer = window.setTimeout(refresh, 45_000)
+        // Poll often so the QR rotates right after an employee scans it.
+        timer = window.setTimeout(refresh, 2_000)
       } catch (caught) {
         if (cancelled) return
         setError(messageOf(caught))
@@ -743,11 +750,23 @@ function QrPanel({
             <Loader2 className="size-6 animate-spin text-slate-300" />
           )}
         </div>
-        {announcement && (
-          <div className="mt-3 rounded-2xl border border-emerald-100 bg-emerald-50/70 px-3 py-2 text-left">
-            <p className="max-h-28 overflow-y-auto whitespace-pre-line text-[12px] font-bold leading-relaxed text-emerald-900">
-              {announcement}
-            </p>
+        {announcements.length > 0 && (
+          <div className="mt-3 space-y-2 text-left">
+            {announcements.map((item) => (
+              <div
+                key={item.id}
+                className="rounded-2xl border border-emerald-100 bg-emerald-50/70 px-3 py-2"
+              >
+                <p className="max-h-28 overflow-y-auto whitespace-pre-line text-[12px] font-bold leading-relaxed text-emerald-900">
+                  {item.text}
+                </p>
+                {item.requireAck && (
+                  <p className="mt-1 text-[10px] font-bold text-amber-600">
+                    * ต้องกดรับทราบในหน้าเว็บก่อนสแกน
+                  </p>
+                )}
+              </div>
+            ))}
           </div>
         )}
         <p className="mt-3 text-[12px] font-semibold text-slate-500">
@@ -834,7 +853,7 @@ export function ManagerApp() {
   const [savingOffice, setSavingOffice] = useState(false)
   const [qrMode, setQrMode] = useState<'off' | 'on' | 'auto'>('off')
   const [savingQr, setSavingQr] = useState(false)
-  const [qrAnnouncement, setQrAnnouncement] = useState('')
+  const [qrAnnouncements, setQrAnnouncements] = useState<QrAnnouncement[]>([])
   const [savingAnnouncement, setSavingAnnouncement] = useState(false)
   const [showQr, setShowQr] = useState(false)
   const [audit, setAudit] = useState<
@@ -912,7 +931,7 @@ export function ManagerApp() {
       setReport(next)
       setWorkStart(next.workStart)
       setQrMode(next.qrMode ?? 'off')
-      setQrAnnouncement(next.qrAnnouncement ?? '')
+      setQrAnnouncements(next.qrAnnouncements ?? [])
       if (session.canManage) {
         void acknowledgeNewEmployees(token).catch(() => {})
         setOfficeLat(next.office.lat === null ? '' : String(next.office.lat))
@@ -986,11 +1005,14 @@ export function ManagerApp() {
   const saveAnnouncement = useCallback(() => {
     setSavingAnnouncement(true)
     setError(null)
-    saveQrAnnouncement(token, qrAnnouncement)
+    saveQrAnnouncements(
+      token,
+      qrAnnouncements.filter((item) => item.text.trim()),
+    )
       .then(() => load())
       .catch((caught) => setError(messageOf(caught)))
       .finally(() => setSavingAnnouncement(false))
-  }, [token, qrAnnouncement, load])
+  }, [token, qrAnnouncements, load])
 
   const saveOffice = useCallback(() => {
     const lat = Number(officeLat)
@@ -1182,7 +1204,7 @@ export function ManagerApp() {
               หน้านี้สำหรับหัวหน้าทีมเท่านั้น
             </p>
             <p className="mx-auto mt-1.5 max-w-[380px] text-[12px] leading-[1.8] text-slate-500">
-              ให้ผู้ดูแลระบบเพิ่ม LINE user id ของคุณในค่า MANAGER_LINE_IDS ก่อน
+              ให้ผู้ดูแลระบบเพิ่ม LINE user id ของคุณในเมนู "ผู้จัดการ (LINE ID)" ในหน้า /dashboard ก่อน
             </p>
             <p className="mx-auto mt-3 w-fit max-w-full rounded-xl bg-slate-50 px-3 py-2 text-[11px] font-semibold text-slate-500">
               <span className="text-slate-400">LINE user id: </span>
@@ -1294,19 +1316,85 @@ export function ManagerApp() {
                   โหมดอัตโนมัติ: ถ้าลงเวลาก่อน 06:00 น. ไม่ต้องสแกน QR แต่ต้องเปิด GPS และอยู่ในรัศมีออฟฟิศ (ต้องตั้งพิกัดออฟฟิศไว้)
                 </p>
                 <div className="mt-3 border-t border-slate-100 pt-3">
-                  <label className="flex flex-col gap-1">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-[10.5px] font-bold text-slate-400">
-                      ประกาศใต้ QR (แสดงทั้งในหน้าต่าง QR และหน้า /qr บนเครื่องอื่น)
+                      ประกาศใต้ QR (แสดงในหน้าต่าง QR, หน้า /qr และหน้าลงเวลาของพนักงาน)
                     </span>
-                    <textarea
-                      value={qrAnnouncement}
-                      onChange={(event) => setQrAnnouncement(event.target.value)}
-                      maxLength={500}
-                      rows={2}
-                      placeholder="เช่น วันนี้ตรวจนับสินค้า 10:00 น. อย่าลืมลงเวลาออกงาน"
-                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-[12.5px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
-                    />
-                  </label>
+                    <button
+                      type="button"
+                      disabled={qrAnnouncements.length >= 10}
+                      onClick={() =>
+                        setQrAnnouncements((items) => [
+                          ...items,
+                          { id: crypto.randomUUID(), text: '', requireAck: false },
+                        ])
+                      }
+                      className="shrink-0 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] font-extrabold text-emerald-700 disabled:opacity-50"
+                    >
+                      + เพิ่มประกาศ
+                    </button>
+                  </div>
+                  {qrAnnouncements.length === 0 && (
+                    <p className="mt-2 text-[11px] font-medium text-slate-400">ยังไม่มีประกาศ</p>
+                  )}
+                  {qrAnnouncements.map((item, index) => (
+                    <div
+                      key={item.id}
+                      className="mt-2 rounded-xl border border-slate-200 bg-white p-2"
+                    >
+                      <textarea
+                        value={item.text}
+                        onChange={(event) =>
+                          setQrAnnouncements((items) =>
+                            items.map((entry) =>
+                              entry.id === item.id
+                                ? { ...entry, text: event.target.value }
+                                : entry,
+                            ),
+                          )
+                        }
+                        maxLength={500}
+                        rows={2}
+                        placeholder="เช่น วันนี้ตรวจนับสินค้า 10:00 น. อย่าลืมลงเวลาออกงาน"
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-[12.5px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
+                      />
+                      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
+                        <label className="flex items-center gap-1.5 text-[11px] font-bold text-slate-600">
+                          <input
+                            type="checkbox"
+                            checked={item.requireAck}
+                            onChange={(event) =>
+                              setQrAnnouncements((items) =>
+                                items.map((entry) =>
+                                  entry.id === item.id
+                                    ? { ...entry, requireAck: event.target.checked }
+                                    : entry,
+                                ),
+                              )
+                            }
+                            className="size-3.5 accent-[#06C755]"
+                          />
+                          ต้องกดรับทราบก่อนสแกน
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <span className="text-[10px] font-medium text-slate-400 tabular-nums">
+                            {index + 1} · {item.text.length}/500
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setQrAnnouncements((items) =>
+                                items.filter((entry) => entry.id !== item.id),
+                              )
+                            }
+                            className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[10.5px] font-bold text-rose-600"
+                          >
+                            ลบ
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
                   <div className="mt-2 flex items-center gap-2">
                     <button
                       type="button"
@@ -1317,9 +1405,6 @@ export function ManagerApp() {
                       {savingAnnouncement && <Loader2 className="size-3 animate-spin" />}
                       บันทึกประกาศ
                     </button>
-                    <span className="text-[10px] font-medium text-slate-400 tabular-nums">
-                      {qrAnnouncement.length}/500
-                    </span>
                   </div>
                 </div>
               </section>
@@ -1590,7 +1675,7 @@ export function ManagerApp() {
     {showQr && (
       <QrPanel
         token={token}
-        announcement={qrAnnouncement.trim()}
+        announcements={qrAnnouncements.filter((item) => item.text.trim())}
         onClose={() => setShowQr(false)}
       />
     )}

@@ -21,7 +21,7 @@ import type {
   Session,
 } from '../shared/types'
 import { connectLiff, scanQrWithLine, type LiffProfile } from './lib/liff'
-import { getAttendance, getNewEmployeeCount, getOwnLeaveRequests, getSession, punch, requestLeave } from './lib/api'
+import { ackAnnouncements, getAttendance, getNewEmployeeCount, getOwnLeaveRequests, getSession, punch, requestLeave } from './lib/api'
 import {
   clockNow,
   clockTime,
@@ -83,11 +83,11 @@ function cameraErrorMessage(caught: unknown): string {
 }
 
 function QrScanner({
-  announcement,
+  announcements,
   onScan,
   onClose,
 }: {
-  announcement: string
+  announcements: string[]
   onScan: (text: string) => void
   onClose: () => void
 }) {
@@ -219,11 +219,15 @@ function QrScanner({
         </div>
       ) : (
         <>
-          {announcement && (
-            <div className="mt-4 w-full max-w-sm rounded-2xl bg-emerald-50/95 px-4 py-3">
-              <p className="max-h-28 overflow-y-auto whitespace-pre-line text-left text-[12.5px] font-bold leading-relaxed text-emerald-900">
-                {announcement}
-              </p>
+          {announcements.length > 0 && (
+            <div className="mt-4 w-full max-w-sm space-y-2">
+              {announcements.map((text, index) => (
+                <div key={index} className="rounded-2xl bg-emerald-50/95 px-4 py-3">
+                  <p className="max-h-28 overflow-y-auto whitespace-pre-line text-left text-[12.5px] font-bold leading-relaxed text-emerald-900">
+                    {text}
+                  </p>
+                </div>
+              ))}
             </div>
           )}
           <p className="mt-4 text-center text-[12.5px] font-bold text-white">
@@ -489,6 +493,12 @@ export function App() {
 
   const today = state?.today ?? null
   const isWorking = Boolean(today?.openSince)
+  const announcements = state?.announcements ?? []
+  const pendingAck = isWorking
+    ? null
+    : (announcements.find((item) => item.requireAck && !item.acked) ?? null)
+  const notices = announcements.filter((item) => !item.requireAck)
+  const [ackBusy, setAckBusy] = useState(false)
   const elapsedMinutes =
     today?.openSince ? Math.max(0, (now - today.openSince) / 60_000) : 0
   const todayMinutes = (today?.minutes ?? 0) + elapsedMinutes
@@ -668,11 +678,18 @@ export function App() {
                 </span>
               </div>
 
-              {!isWorking && state?.qrAnnouncement && (
-                <div className="mx-auto mb-4 max-w-[330px] rounded-2xl border border-emerald-100 bg-emerald-50/80 px-4 py-3">
-                  <p className="max-h-32 overflow-y-auto whitespace-pre-line text-left text-[12.5px] font-bold leading-relaxed text-emerald-900">
-                    {state.qrAnnouncement}
-                  </p>
+              {!isWorking && notices.length > 0 && (
+                <div className="mx-auto mb-4 max-w-[330px] space-y-2">
+                  {notices.map((item) => (
+                    <div
+                      key={item.id}
+                      className="rounded-2xl border border-emerald-100 bg-emerald-50/80 px-4 py-3"
+                    >
+                      <p className="max-h-32 overflow-y-auto whitespace-pre-line text-left text-[12.5px] font-bold leading-relaxed text-emerald-900">
+                        {item.text}
+                      </p>
+                    </div>
+                  ))}
                 </div>
               )}
 
@@ -696,6 +713,7 @@ export function App() {
                   <button
                     type="button"
                     onClick={() => {
+                      if (pendingAck) return
                       if (state?.qrRequired) {
                         setError(null)
                         setScannerOpen(true)
@@ -932,13 +950,52 @@ export function App() {
       </div>
     {scannerOpen && (
       <QrScanner
-        announcement={state?.qrAnnouncement ?? ''}
+        announcements={notices.map((item) => item.text)}
         onClose={() => setScannerOpen(false)}
         onScan={(text) => {
           setScannerOpen(false)
           void handlePunch('in', undefined, true, text)
         }}
       />
+    )}
+    {pendingAck && (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+        <div className="w-full max-w-sm rounded-3xl bg-white p-5 shadow-xl">
+          <p className="text-center text-[14.5px] font-extrabold text-slate-800">
+            ประกาศก่อนลงเวลา
+          </p>
+          <div className="mt-3 rounded-2xl border border-emerald-100 bg-emerald-50/80 px-4 py-3">
+            <p className="max-h-56 overflow-y-auto whitespace-pre-line text-[13px] font-bold leading-relaxed text-emerald-900">
+              {pendingAck.text}
+            </p>
+          </div>
+          <p className="mt-2 text-center text-[11px] font-semibold text-slate-500">
+            ต้องกดรับทราบก่อนจึงจะสแกน QR ลงเวลาเข้างานได้
+          </p>
+          <button
+            type="button"
+            disabled={ackBusy}
+            onClick={async () => {
+              setAckBusy(true)
+              setError(null)
+              try {
+                const next = await ackAnnouncements(token, [pendingAck.id])
+                setState((previous) =>
+                  previous ? { ...previous, announcements: next.announcements } : previous,
+                )
+              } catch (caught) {
+                setError(messageOf(caught))
+              } finally {
+                setAckBusy(false)
+              }
+            }}
+            className="mt-4 inline-flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-[#06C755] text-[13.5px] font-extrabold text-white disabled:opacity-60"
+          >
+            {ackBusy && <Loader2 className="size-4 animate-spin" />}
+            รับทราบ
+          </button>
+        </div>
+      </div>
     )}
     {autoSuccess && (
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
