@@ -815,7 +815,13 @@ export function createApp(authenticate: Authenticate = currentUser) {
               : String(error),
         }),
       )
-      throw error
+      return c.json(
+        {
+          error: error instanceof Error ? error.message : String(error),
+          stack: error instanceof Error ? error.stack : undefined,
+        },
+        500,
+      )
     }
   })
 
