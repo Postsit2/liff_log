@@ -6,7 +6,7 @@ const BANGKOK_OFFSET = 7 * 60 * 60 * 1000
 /** Bangkok calendar day for a timestamp, e.g. "2026-12-28". */
 export function isRetryableD1Error(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error)
-  return /network connection lost|D1_ERROR|fetch failed|timed out|timeout/i.test(message)
+  return /network connection lost|fetch failed|timed out|timeout/i.test(message)
 }
 
 export async function retryD1<T>(fn: () => Promise<T>, attempts = 5): Promise<T> {

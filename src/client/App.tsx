@@ -297,32 +297,28 @@ export function App() {
       setInsideGeofence(null)
       return
     }
-    const check = () => {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          const { latitude, longitude } = pos.coords
-          const ok = locations.some((loc) => {
-            const R = 6371000
-            const toRad = Math.PI / 180
-            const dLat = (loc.lat - latitude) * toRad
-            const dLon = (loc.lon - longitude) * toRad
-            const a =
-              Math.sin(dLat / 2) ** 2 +
-              Math.cos(latitude * toRad) *
-                Math.cos(loc.lat * toRad) *
-                Math.sin(dLon / 2) ** 2
-            const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
-            return R * c <= loc.radius
-          })
-          setInsideGeofence(ok)
-        },
-        () => setInsideGeofence(null),
-        { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 },
-      )
-    }
-    check()
-    const timer = window.setInterval(check, 30000)
-    return () => window.clearInterval(timer)
+    const watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        const { latitude, longitude } = pos.coords
+        const ok = locations.some((loc) => {
+          const R = 6371000
+          const toRad = Math.PI / 180
+          const dLat = (loc.lat - latitude) * toRad
+          const dLon = (loc.lon - longitude) * toRad
+          const a =
+            Math.sin(dLat / 2) ** 2 +
+            Math.cos(latitude * toRad) *
+              Math.cos(loc.lat * toRad) *
+              Math.sin(dLon / 2) ** 2
+          const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
+          return R * c <= loc.radius
+        })
+        setInsideGeofence(ok)
+      },
+      () => setInsideGeofence(null),
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 },
+    )
+    return () => navigator.geolocation.clearWatch(watchId)
   }, [state?.locations])
 
   useEffect(() => {
