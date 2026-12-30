@@ -218,9 +218,20 @@ export async function resetQrDisplayLink(
 /** Public feed for the QR display page (/qr?key=...); no login needed. */
 export async function fetchQrForDisplay(
   key: string,
-): Promise<{ token: string; expiresAt: number }> {
+): Promise<{ token: string; expiresAt: number; announcement?: string }> {
   const response = await fetch(`/api/qr?key=${encodeURIComponent(key)}`)
-  return readJson<{ token: string; expiresAt: number }>(response)
+  return readJson<{ token: string; expiresAt: number; announcement?: string }>(response)
+}
+
+export async function saveQrAnnouncement(
+  token: string | null,
+  qrAnnouncement: string,
+): Promise<void> {
+  const response = await fetch(
+    '/api/team/settings',
+    request(token, { method: 'PUT', body: JSON.stringify({ qrAnnouncement }) }),
+  )
+  await readJson<{ ok: boolean }>(response)
 }
 
 export async function saveQrMode(

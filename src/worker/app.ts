@@ -53,6 +53,8 @@ const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/
 const WORK_START_KEY = 'work_start'
 const QR_MODE_KEY = 'qr_mode'
 const QR_DISPLAY_KEY_KEY = 'qr_display_key'
+const QR_ANNOUNCEMENT_KEY = 'qr_announcement'
+const QR_ANNOUNCEMENT_MAX = 500
 const QR_TOKEN_TTL_MS = 60_000
 const AUTO_QR_FREE_BEFORE_MINUTES = 6 * 60
 const BANGKOK_OFFSET = 7 * 60 * 60 * 1000
@@ -290,7 +292,7 @@ const buildTeamReport = async (
 ): Promise<TeamReport> => {
   const monthStartMs = Date.parse(`${month}-01T00:00:00+07:00`)
   const monthEndMs = Date.parse(`${lastDayOfMonth(month)}T23:59:59+07:00`)
-  const [employees, monthRows, leaveRows, holidayRows, auditRows, savedStart, officeLat, officeLon, officeRadius, savedShifts, savedQrMode] =
+  const [employees, monthRows, leaveRows, holidayRows, auditRows, savedStart, officeLat, officeLon, officeRadius, savedShifts, savedQrMode, savedQrAnnouncement] =
     await Promise.all([
       db
         .prepare('SELECT owner_sub, name, picture, shift FROM employees ORDER BY name')
@@ -319,6 +321,7 @@ const buildTeamReport = async (
       getSetting(db, 'office_radius'),
       getSetting(db, 'shift_configs'),
       getSetting(db, QR_MODE_KEY),
+      getSetting(db, QR_ANNOUNCEMENT_KEY),
     ])
 
   const candidate = savedStart ?? env.WORK_START_TIME ?? WORK_START_DEFAULT
@@ -515,6 +518,7 @@ const buildTeamReport = async (
     mode,
     workStart,
     qrMode: readQrMode(savedQrMode),
+    qrAnnouncement: savedQrAnnouncement ?? '',
     office: {
       lat: officeLat ? Number(officeLat) : null,
       lon: officeLon ? Number(officeLon) : null,
@@ -646,6 +650,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
       .bind(user.id)
       .first<{ shift: string | null }>()
     const qr = await readQrSettings(db)
+    const qrAnnouncement = (await getSetting(db, QR_ANNOUNCEMENT_KEY)) ?? ''
     return {
       user,
       mode: identityMode(c.req.raw, c.env),
@@ -654,6 +659,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
       days,
       qrRequired: qrRequiredFor(qr, 'in', Date.now()),
       qrMode: qr.mode,
+      qrAnnouncement,
     }
   }
 
@@ -1175,6 +1181,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
       'officeLon',
       'officeRadius',
       'qrMode',
+      'qrAnnouncement',
     ])
     if (Object.keys(record).some((key) => !allowed.has(key)))
       return c.json({ error: 'ข้อมูลการตั้งค่าไม่ถูกต้อง' }, 400)
@@ -1214,6 +1221,15 @@ export function createApp(authenticate: Authenticate = currentUser) {
         return c.json({ error: 'ค่าการสแกน QR ไม่ถูกต้อง' }, 400)
       await setSetting(db, QR_MODE_KEY, record.qrMode)
       await insertAudit(db, user.id, 'qr_mode_changed', record.qrMode)
+    }
+    if (record.qrAnnouncement !== undefined) {
+      if (typeof record.qrAnnouncement !== 'string')
+        return c.json({ error: 'ข้อความประกาศไม่ถูกต้อง' }, 400)
+      const text = record.qrAnnouncement.trim()
+      if (text.length > QR_ANNOUNCEMENT_MAX)
+        return c.json({ error: `ข้อความประกาศยาวเกิน ${QR_ANNOUNCEMENT_MAX} ตัวอักษร` }, 400)
+      await setSetting(db, QR_ANNOUNCEMENT_KEY, text)
+      await insertAudit(db, user.id, 'qr_announcement_changed', text || null)
     }
 
     return c.json({ ok: true })
@@ -1257,7 +1273,11 @@ export function createApp(authenticate: Authenticate = currentUser) {
     const saved = await getSetting(c.env.DB, QR_DISPLAY_KEY_KEY)
     if (!saved || !key || key !== saved)
       return c.json({ error: 'ลิงก์ QR ไม่ถูกต้องหรือถูกยกเลิกแล้ว' }, 403)
-    return c.json(await issueQrToken(c.env.DB, 'qr-link'))
+    const announcement = (await getSetting(c.env.DB, QR_ANNOUNCEMENT_KEY)) ?? ''
+    return c.json({
+      ...(await issueQrToken(c.env.DB, 'qr-link')),
+      announcement,
+    })
   })
 
   /* ------------------------------ shift times (manager) --------------------- */

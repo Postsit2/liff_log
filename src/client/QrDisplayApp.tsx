@@ -13,6 +13,7 @@ export function QrDisplayApp() {
   const key = new URLSearchParams(window.location.search).get('key') || ''
   const [dataUrl, setDataUrl] = useState<string | null>(null)
   const [expiresAt, setExpiresAt] = useState(0)
+  const [announcement, setAnnouncement] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [now, setNow] = useState(() => Date.now())
 
@@ -30,6 +31,7 @@ export function QrDisplayApp() {
         if (cancelled) return
         setDataUrl(url)
         setExpiresAt(next.expiresAt)
+        setAnnouncement(next.announcement ?? '')
         setError(null)
         timer = window.setTimeout(refresh, 45_000)
       } catch (caught) {
@@ -75,6 +77,13 @@ export function QrDisplayApp() {
                 <Loader2 className="size-7 animate-spin text-slate-300" />
               )}
             </div>
+            {announcement && (
+              <div className="mt-4 rounded-2xl border border-emerald-100 bg-emerald-50/70 px-4 py-3 text-left">
+                <p className="whitespace-pre-line text-[13px] font-bold leading-relaxed text-emerald-900">
+                  {announcement}
+                </p>
+              </div>
+            )}
             <p className="mt-3 text-[12.5px] font-semibold text-slate-500">
               ให้พนักงานเปิดหน้าเว็บ → กดปุ่มสแกน QR
             </p>

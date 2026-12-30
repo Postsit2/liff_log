@@ -47,6 +47,8 @@ export type AttendanceState = {
   qrRequired?: boolean
   /** QR check-in mode setting: off, on, or auto (skip QR before 06:00). */
   qrMode?: QrMode
+  /** Announcement text shown above the scan button on the check-in page. */
+  qrAnnouncement?: string
 }
 
 export type QrMode = 'off' | 'on' | 'auto'
@@ -128,6 +130,8 @@ export type TeamReport = {
   /** Standard work start time in HH:MM (Bangkok), e.g. "09:00". */
   workStart: string
   qrMode?: QrMode
+  /** Announcement text shown under the QR on the display page. */
+  qrAnnouncement?: string
   office: { lat: number | null; lon: number | null; radius: number | null }
   members: TeamMember[]
   totals: {

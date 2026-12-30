@@ -607,6 +607,23 @@ test('QR check-in needs a fresh manager QR; auto mode skips it before 06:00 only
   expect(resetBody.key).not.toBe(linkBody.key)
   expect((await call(`/api/qr?key=${linkBody.key}`)).status).toBe(403)
   expect((await call(`/api/qr?key=${resetBody.key}`)).status).toBe(200)
+  // Announcement text under the QR is saved by a manager and served with the link.
+  expect(
+    (await asBoss('/api/team/settings', 'PUT', { qrAnnouncement: '  วันนี้ประชุม 10:00 น.  ' })).status,
+  ).toBe(200)
+  expect((await asBoss('/api/team/settings', 'PUT', { qrAnnouncement: 123 })).status).toBe(400)
+  expect(
+    (await asBoss('/api/team/settings', 'PUT', { qrAnnouncement: 'x'.repeat(501) })).status,
+  ).toBe(400)
+  const withNote = (await (await call(`/api/qr?key=${resetBody.key}`)).json()) as {
+    announcement?: string
+  }
+  expect(withNote.announcement).toBe('วันนี้ประชุม 10:00 น.')
+  const reportWithNote = (await (await asBoss('/api/team')).json()) as { qrAnnouncement?: string }
+  expect(reportWithNote.qrAnnouncement).toBe('วันนี้ประชุม 10:00 น.')
+  const stateWithNote = (await (await asUser('qruser')).json()) as { qrAnnouncement?: string }
+  expect(stateWithNote.qrAnnouncement).toBe('วันนี้ประชุม 10:00 น.')
+  expect((await asBoss('/api/team/settings', 'PUT', { qrAnnouncement: '' })).status).toBe(200)
 
   // Reset to off so later runs start from the default.
   expect((await asBoss('/api/team/settings', 'PUT', { qrMode: 'off' })).status).toBe(200)

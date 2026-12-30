@@ -82,7 +82,15 @@ function cameraErrorMessage(caught: unknown): string {
   return 'เปิดกล้องไม่ได้ กรุณากด "ลองใหม่" หรือเปิดหน้านี้ในแอป LINE'
 }
 
-function QrScanner({ onScan, onClose }: { onScan: (text: string) => void; onClose: () => void }) {
+function QrScanner({
+  announcement,
+  onScan,
+  onClose,
+}: {
+  announcement: string
+  onScan: (text: string) => void
+  onClose: () => void
+}) {
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const [cameraError, setCameraError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
@@ -210,9 +218,18 @@ function QrScanner({ onScan, onClose }: { onScan: (text: string) => void; onClos
           </button>
         </div>
       ) : (
-        <p className="mt-4 text-center text-[12.5px] font-bold text-white">
-          ส่อง QR จากหน้าจอผู้จัดการให้อยู่ในกรอบ
-        </p>
+        <>
+          {announcement && (
+            <div className="mt-4 w-full max-w-sm rounded-2xl bg-emerald-50/95 px-4 py-3">
+              <p className="max-h-28 overflow-y-auto whitespace-pre-line text-left text-[12.5px] font-bold leading-relaxed text-emerald-900">
+                {announcement}
+              </p>
+            </div>
+          )}
+          <p className="mt-4 text-center text-[12.5px] font-bold text-white">
+            ส่อง QR จากหน้าจอผู้จัดการให้อยู่ในกรอบ
+          </p>
+        </>
       )}
       <button
         type="button"
@@ -651,6 +668,14 @@ export function App() {
                 </span>
               </div>
 
+              {!isWorking && state?.qrAnnouncement && (
+                <div className="mx-auto mb-4 max-w-[330px] rounded-2xl border border-emerald-100 bg-emerald-50/80 px-4 py-3">
+                  <p className="max-h-32 overflow-y-auto whitespace-pre-line text-left text-[12.5px] font-bold leading-relaxed text-emerald-900">
+                    {state.qrAnnouncement}
+                  </p>
+                </div>
+              )}
+
               <div className="mt-6 flex justify-center">
                 {isWorking ? (
                   <button
@@ -907,6 +932,7 @@ export function App() {
       </div>
     {scannerOpen && (
       <QrScanner
+        announcement={state?.qrAnnouncement ?? ''}
         onClose={() => setScannerOpen(false)}
         onScan={(text) => {
           setScannerOpen(false)

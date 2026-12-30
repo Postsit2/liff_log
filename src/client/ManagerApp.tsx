@@ -43,6 +43,7 @@ import {
   saveOfficeSettings,
   saveWorkStart,
   saveQrMode,
+  saveQrAnnouncement,
   createQrToken,
   getQrDisplayLink,
   resetQrDisplayLink,
@@ -670,7 +671,15 @@ function AnomalySection({ report }: { report: TeamReport | null }) {
   )
 }
 
-function QrPanel({ token, onClose }: { token: string | null; onClose: () => void }) {
+function QrPanel({
+  token,
+  announcement,
+  onClose,
+}: {
+  token: string | null
+  announcement: string
+  onClose: () => void
+}) {
   const [dataUrl, setDataUrl] = useState<string | null>(null)
   const [expiresAt, setExpiresAt] = useState(0)
   const [error, setError] = useState<string | null>(null)
@@ -734,6 +743,13 @@ function QrPanel({ token, onClose }: { token: string | null; onClose: () => void
             <Loader2 className="size-6 animate-spin text-slate-300" />
           )}
         </div>
+        {announcement && (
+          <div className="mt-3 rounded-2xl border border-emerald-100 bg-emerald-50/70 px-3 py-2 text-left">
+            <p className="max-h-28 overflow-y-auto whitespace-pre-line text-[12px] font-bold leading-relaxed text-emerald-900">
+              {announcement}
+            </p>
+          </div>
+        )}
         <p className="mt-3 text-[12px] font-semibold text-slate-500">
           ให้พนักงานเปิดหน้าเว็บ → กดปุ่มสแกน QR
         </p>
@@ -818,6 +834,8 @@ export function ManagerApp() {
   const [savingOffice, setSavingOffice] = useState(false)
   const [qrMode, setQrMode] = useState<'off' | 'on' | 'auto'>('off')
   const [savingQr, setSavingQr] = useState(false)
+  const [qrAnnouncement, setQrAnnouncement] = useState('')
+  const [savingAnnouncement, setSavingAnnouncement] = useState(false)
   const [showQr, setShowQr] = useState(false)
   const [audit, setAudit] = useState<
     { id: string; actor: string; action: string; detail: string | null; at: number }[]
@@ -894,6 +912,7 @@ export function ManagerApp() {
       setReport(next)
       setWorkStart(next.workStart)
       setQrMode(next.qrMode ?? 'off')
+      setQrAnnouncement(next.qrAnnouncement ?? '')
       if (session.canManage) {
         void acknowledgeNewEmployees(token).catch(() => {})
         setOfficeLat(next.office.lat === null ? '' : String(next.office.lat))
@@ -963,6 +982,15 @@ export function ManagerApp() {
     },
     [token, load],
   )
+
+  const saveAnnouncement = useCallback(() => {
+    setSavingAnnouncement(true)
+    setError(null)
+    saveQrAnnouncement(token, qrAnnouncement)
+      .then(() => load())
+      .catch((caught) => setError(messageOf(caught)))
+      .finally(() => setSavingAnnouncement(false))
+  }, [token, qrAnnouncement, load])
 
   const saveOffice = useCallback(() => {
     const lat = Number(officeLat)
@@ -1265,6 +1293,35 @@ export function ManagerApp() {
                 <p className="mt-2 text-[10.5px] font-medium leading-relaxed text-slate-400">
                   โหมดอัตโนมัติ: ถ้าลงเวลาก่อน 06:00 น. ไม่ต้องสแกน QR แต่ต้องเปิด GPS และอยู่ในรัศมีออฟฟิศ (ต้องตั้งพิกัดออฟฟิศไว้)
                 </p>
+                <div className="mt-3 border-t border-slate-100 pt-3">
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[10.5px] font-bold text-slate-400">
+                      ประกาศใต้ QR (แสดงทั้งในหน้าต่าง QR และหน้า /qr บนเครื่องอื่น)
+                    </span>
+                    <textarea
+                      value={qrAnnouncement}
+                      onChange={(event) => setQrAnnouncement(event.target.value)}
+                      maxLength={500}
+                      rows={2}
+                      placeholder="เช่น วันนี้ตรวจนับสินค้า 10:00 น. อย่าลืมลงเวลาออกงาน"
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-[12.5px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
+                    />
+                  </label>
+                  <div className="mt-2 flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={saveAnnouncement}
+                      disabled={savingAnnouncement}
+                      className="inline-flex h-9 items-center justify-center gap-2 rounded-xl bg-[#06C755] px-4 text-[12px] font-extrabold text-white transition hover:bg-[#05b34c] disabled:opacity-60"
+                    >
+                      {savingAnnouncement && <Loader2 className="size-3 animate-spin" />}
+                      บันทึกประกาศ
+                    </button>
+                    <span className="text-[10px] font-medium text-slate-400 tabular-nums">
+                      {qrAnnouncement.length}/500
+                    </span>
+                  </div>
+                </div>
               </section>
             )}
 
@@ -1530,7 +1587,13 @@ export function ManagerApp() {
           </>
         )}
       </div>
-    {showQr && <QrPanel token={token} onClose={() => setShowQr(false)} />}
+    {showQr && (
+      <QrPanel
+        token={token}
+        announcement={qrAnnouncement.trim()}
+        onClose={() => setShowQr(false)}
+      />
+    )}
     {showPdfPreview && report && (
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
         <div className="w-full max-w-md rounded-2xl bg-white p-4 shadow-xl">
