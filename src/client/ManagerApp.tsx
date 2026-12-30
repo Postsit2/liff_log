@@ -1291,9 +1291,6 @@ export function ManagerApp() {
               <span className="text-slate-400">LINE user id: </span>
               <span className="break-all text-slate-700 select-all">{session.user.id}</span>
             </p>
-            <p className="mx-auto mt-2 w-fit max-w-full rounded-xl bg-slate-50 px-3 py-2 text-[10px] font-semibold text-slate-400">
-              debug: mode={session.mode} db={String(session.database)} canView={String(session.canViewTeam)} managerIds={session.debug?.managerIdsCount ?? '?'} inList={String(session.debug?.isInManagerList)} dbShift={session.debug?.dbShift ?? 'null'} ownerFallback={String(session.debug?.ownerFallback)}
-            </p>
           </section>
         ) : (
           <>

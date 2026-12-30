@@ -731,6 +731,7 @@ export function DashboardApp() {
   const [now, setNow] = useState(() => Date.now())
   const [showPdfPreview, setShowPdfPreview] = useState(false)
   const [showMonthlySummary, setShowMonthlySummary] = useState(false)
+  const [showAdvanced, setShowAdvanced] = useState(false)
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 30_000)
@@ -1196,6 +1197,18 @@ export function DashboardApp() {
               </div>
             </section>
 
+            <div className="mt-4">
+              <button
+                type="button"
+                onClick={() => setShowAdvanced((value) => !value)}
+                className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-2 text-[12px] font-bold text-slate-600 transition hover:bg-slate-50"
+              >
+                {showAdvanced ? 'ซ่อนการตั้งค่าขั้นสูง' : 'แสดงการตั้งค่าขั้นสูง'}
+              </button>
+            </div>
+
+            {showAdvanced && (
+              <>
             <section className="mt-4 rounded-[24px] border border-white bg-white/85 p-3.5 shadow-[0_20px_50px_-44px_rgba(15,23,42,0.4)] backdrop-blur-xl">
               <h2 className="text-[12.5px] font-extrabold text-slate-700">สาขา</h2>
               <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-5">
@@ -1740,6 +1753,8 @@ export function DashboardApp() {
                 </ul>
               )}
             </section>
+              </>
+            )}
           </>
         )}
       </div>
