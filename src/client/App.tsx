@@ -318,12 +318,65 @@ export function App() {
   const [loginBusy, setLoginBusy] = useState(false)
   const [scannerOpen, setScannerOpen] = useState(false)
   const autoAttempted = useRef(false)
+  const deviceId = useMemo(() => {
+    let id = localStorage.getItem('deviceId')
+    if (!id) {
+      id = crypto.randomUUID()
+      localStorage.setItem('deviceId', id)
+    }
+    return id
+  }, [])
 
   useEffect(() => {
     if (!autoSuccess) return
     const timer = window.setTimeout(() => setAutoSuccess(false), 3000)
     return () => window.clearTimeout(timer)
   }, [autoSuccess])
+
+  const syncOfflineQueue = useCallback(async () => {
+    if (!token || !state?.user) return
+    const raw = localStorage.getItem('offlinePunchQueue')
+    if (!raw) return
+    let queue: {
+      kind: PunchKind
+      coords?: { lat: number; lon: number }
+      noCamera?: boolean
+      qrToken?: string
+      deviceId?: string
+      queuedAt: number
+    }[] = []
+    try {
+      queue = JSON.parse(raw)
+    } catch {
+      return
+    }
+    const remaining: typeof queue = []
+    for (const item of queue) {
+      try {
+        const next = await punch(
+          token,
+          item.kind,
+          item.coords,
+          undefined,
+          item.noCamera,
+          item.qrToken,
+          item.deviceId,
+        )
+        setState(next)
+        setNotice('ซิงก์ลงเวลาออฟไลน์สำเร็จ')
+      } catch {
+        remaining.push(item)
+      }
+    }
+    localStorage.setItem('offlinePunchQueue', JSON.stringify(remaining))
+  }, [token, state?.user])
+
+  useEffect(() => {
+    void syncOfflineQueue()
+    const onOnline = () => void syncOfflineQueue()
+    window.addEventListener('online', onOnline)
+    return () => window.removeEventListener('online', onOnline)
+  }, [syncOfflineQueue])
 
   useEffect(() => {
     const audio = new Audio('/success.mp3')
@@ -425,7 +478,7 @@ export function App() {
             // Server decides whether GPS is required.
           }
         }
-        const next = await punch(token, kind, coords, file, noCamera, qrToken)
+        const next = await punch(token, kind, coords, file, noCamera, qrToken, deviceId)
         setState(next)
         setNotice(
           kind === 'in'
@@ -445,7 +498,24 @@ export function App() {
         }
 
       } catch (caught) {
-        setError(messageOf(caught))
+        const isNetwork = !navigator.onLine || caught instanceof TypeError
+        if (isNetwork && !file) {
+          const queue = JSON.parse(
+            localStorage.getItem('offlinePunchQueue') || '[]',
+          ) as {
+            kind: PunchKind
+            coords?: { lat: number; lon: number }
+            noCamera?: boolean
+            qrToken?: string
+            deviceId?: string
+            queuedAt: number
+          }[]
+          queue.push({ kind, noCamera, qrToken, deviceId, queuedAt: Date.now() })
+          localStorage.setItem('offlinePunchQueue', JSON.stringify(queue))
+          setNotice('บันทึกออฟไลน์แล้ว จะซิงก์เมื่อออนไลน์')
+        } else {
+          setError(messageOf(caught))
+        }
       } finally {
         busy.current = false
         setPending(null)

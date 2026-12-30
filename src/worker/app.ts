@@ -181,6 +181,7 @@ function readKind(body: unknown): {
   lon: number | null
   noCamera: boolean
   qrToken: string | null
+  deviceId: string | null
 } | null {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null
   const record = body as Record<string, unknown>
@@ -192,7 +193,8 @@ function readKind(body: unknown): {
         key !== 'lat' &&
         key !== 'lon' &&
         key !== 'noCamera' &&
-        key !== 'qrToken',
+        key !== 'qrToken' &&
+        key !== 'deviceId',
     )
   ) {
     return null
@@ -219,11 +221,16 @@ function readKind(body: unknown): {
   }
   const noCamera = record.noCamera === true
   let qrToken: string | null = null
+  let deviceId: string | null = null
+  if (record.deviceId !== undefined) {
+    if (typeof record.deviceId !== 'string' || record.deviceId.length > 128) return null
+    deviceId = record.deviceId.trim() || null
+  }
   if (record.qrToken !== undefined) {
     if (typeof record.qrToken !== 'string' || record.qrToken.length > 200) return null
     qrToken = record.qrToken.trim() || null
   }
-  return { kind: record.kind, note, lat, lon, noCamera, qrToken }
+  return { kind: record.kind, note, lat, lon, noCamera, qrToken, deviceId }
 }
 
 async function issueQrToken(
@@ -827,6 +834,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
             ? undefined
             : Number(lonRaw),
         noCamera: formData.get('noCamera') === 'true',
+        deviceId: (formData.get('deviceId') as string | null) ?? undefined,
       }
       const f = formData.get('file')
       if (f instanceof File) photoFile = f
@@ -836,25 +844,84 @@ export function createApp(authenticate: Authenticate = currentUser) {
     const parsed = readKind(body)
     if (!parsed) return c.json({ error: 'ข้อมูลลงเวลาไม่ถูกต้อง' }, 400)
 
-    // Optional office geofence check.
-    const officeLat = await getSetting(db, 'office_lat')
-    const officeLon = await getSetting(db, 'office_lon')
-    const officeRadius = await getSetting(db, 'office_radius')
-    if (officeLat && officeLon && officeRadius && parsed.kind === 'in') {
-      if (parsed.lat === null || parsed.lon === null) {
-        return c.json({ error: 'กรุณาเปิด GPS เพื่อลงเวลา' }, 400)
-      }
-      const distance = haversine(
-        parsed.lat,
-        parsed.lon,
-        Number(officeLat),
-        Number(officeLon),
-      )
-      if (distance > Number(officeRadius)) {
-        return c.json(
-          { error: `คุณอยู่นอกพื้นที่อนุญาต (${Math.round(distance)} ม.)` },
-          403,
-        )
+    let selectedBranchId: string | null = null
+    // Geofence check against all configured branches (or the single office).
+    if (parsed.kind === 'in') {
+      await ensureSchema(db)
+      const branches = await db
+        .prepare('SELECT id, name, lat, lon, radius FROM branches')
+        .all<{ id: string; name: string; lat: number; lon: number; radius: number }>()
+      const candidates = branches.results.length
+        ? branches.results
+        : await (async () => {
+            const lat = await getSetting(db, 'office_lat')
+            const lon = await getSetting(db, 'office_lon')
+            const radius = await getSetting(db, 'office_radius')
+            if (!lat || !lon || !radius) return []
+            return [
+              {
+                id: 'default',
+                name: 'ออฟฟิศ',
+                lat: Number(lat),
+                lon: Number(lon),
+                radius: Number(radius),
+              },
+            ]
+          })()
+      if (candidates.length) {
+        if (parsed.lat === null || parsed.lon === null) {
+          return c.json({ error: 'กรุณาเปิด GPS เพื่อลงเวลา' }, 400)
+        }
+        let nearest = candidates[0]!
+        let nearestDistance = haversine(parsed.lat, parsed.lon, nearest.lat, nearest.lon)
+        for (const branch of candidates.slice(1)) {
+          const distance = haversine(parsed.lat, parsed.lon, branch.lat, branch.lon)
+          if (distance < nearestDistance) {
+            nearest = branch
+            nearestDistance = distance
+          }
+        }
+        if (nearestDistance > nearest.radius) {
+          return c.json(
+            { error: `คุณอยู่นอกพื้นที่อนุญาต (${Math.round(nearestDistance)} ม.)` },
+            403,
+          )
+        }
+        selectedBranchId = nearest.id
+        // Fraud detection: impossible travel since last punch.
+        const lastGeo = await db
+          .prepare(
+            'SELECT at, lat, lon, device_id FROM attendance WHERE owner_sub = ? ORDER BY at DESC LIMIT 1',
+          )
+          .bind(user.id)
+          .first<{ at: number; lat: number | null; lon: number | null; device_id: string | null }>()
+        if (
+          lastGeo &&
+          lastGeo.lat !== null &&
+          lastGeo.lon !== null &&
+          parsed.lat !== null &&
+          parsed.lon !== null
+        ) {
+          const km = haversine(lastGeo.lat, lastGeo.lon, parsed.lat, parsed.lon) / 1000
+          const hours = Math.max(0.001, (Date.now() - lastGeo.at) / 3600000)
+          if (km / hours > 300) {
+            await insertAudit(db, user.id, 'suspicious_travel', `${km.toFixed(1)}km in ${hours.toFixed(2)}h`)
+            return c.json({ error: 'ตรวจพบการเดินทางที่เป็นไปไม่ได้ กรุณาติดต่อผู้จัดการ' }, 403)
+          }
+        }
+        // Fraud detection: same device used by another user recently.
+        if (parsed.deviceId) {
+          const recent = await db
+            .prepare(
+              'SELECT owner_sub FROM attendance WHERE device_id = ? AND owner_sub != ? AND at >= ?',
+            )
+            .bind(parsed.deviceId, user.id, Date.now() - 5 * 60 * 1000)
+            .first<{ owner_sub: string }>()
+          if (recent) {
+            await insertAudit(db, user.id, 'shared_device', parsed.deviceId)
+            return c.json({ error: 'อุปกรณ์นี้ถูกใช้โดยบัญชีอื่นเมื่อเร็วๆ นี้' }, 403)
+          }
+        }
       }
     }
 
@@ -916,7 +983,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
 
     await db
       .prepare(
-        'INSERT INTO attendance (id, owner_sub, kind, at, day, note, photo_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO attendance (id, owner_sub, kind, at, day, note, photo_key, lat, lon, branch_id, device_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       )
       .bind(
         id,
@@ -926,6 +993,10 @@ export function createApp(authenticate: Authenticate = currentUser) {
         dayKeyOf(now),
         parsed.note,
         photoKey,
+        parsed.lat,
+        parsed.lon,
+        selectedBranchId,
+        parsed.deviceId,
         now,
       )
       .run()
@@ -1408,6 +1479,159 @@ export function createApp(authenticate: Authenticate = currentUser) {
     return c.json({ ids })
   })
 
+  /* --------------------------- Branches (manager) --------------------------- */
+
+  app.get('/api/team/branches', async (c) => {
+    const denied = await guard(c, authenticate, 'auth')
+    if (denied) return denied
+    if (!(await isManagerOrOwner(c.req.raw, c.get('user'), c.env, c.get('db')))) return c.json({ error: 'forbidden' }, 403)
+    const db = c.get('db')
+    await ensureSchema(db)
+    const rows = await db
+      .prepare('SELECT id, name, lat, lon, radius, created_at FROM branches ORDER BY name')
+      .all<{ id: string; name: string; lat: number; lon: number; radius: number; created_at: number }>()
+    return c.json({ branches: rows.results })
+  })
+
+  app.put('/api/team/branches', async (c) => {
+    const denied = await guard(c, authenticate, 'auth')
+    if (denied) return denied
+    if (!(await isManagerOrOwner(c.req.raw, c.get('user'), c.env, c.get('db')))) return c.json({ error: 'forbidden' }, 403)
+    const body = await c.req.json().catch(() => null)
+    if (!body || typeof body !== 'object' || Array.isArray(body))
+      return c.json({ error: 'ข้อมูลไม่ถูกต้อง' }, 400)
+    const record = body as Record<string, unknown>
+    const db = c.get('db')
+    await ensureSchema(db)
+    if (Array.isArray(record.branches)) {
+      const branches: { id: string; name: string; lat: number; lon: number; radius: number }[] = []
+      for (const entry of record.branches) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry))
+          return c.json({ error: 'ข้อมูลสาขาไม่ถูกต้อง' }, 400)
+        const item = entry as Record<string, unknown>
+        if (typeof item.name !== 'string' || !item.name.trim())
+          return c.json({ error: 'ชื่อสาขาไม่ถูกต้อง' }, 400)
+        if (typeof item.lat !== 'number' || !Number.isFinite(item.lat))
+          return c.json({ error: 'พิกัดไม่ถูกต้อง' }, 400)
+        if (typeof item.lon !== 'number' || !Number.isFinite(item.lon))
+          return c.json({ error: 'พิกัดไม่ถูกต้อง' }, 400)
+        const radius = typeof item.radius === 'number' ? item.radius : 100
+        if (!Number.isFinite(radius) || radius < 0)
+          return c.json({ error: 'รัศมีไม่ถูกต้อง' }, 400)
+        branches.push({
+          id: typeof item.id === 'string' && item.id ? item.id : crypto.randomUUID(),
+          name: item.name.trim(),
+          lat: item.lat,
+          lon: item.lon,
+          radius,
+        })
+      }
+      await db.prepare('DELETE FROM branches').run()
+      for (const branch of branches) {
+        await db
+          .prepare(
+            'INSERT INTO branches (id, name, lat, lon, radius, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+          )
+          .bind(branch.id, branch.name, branch.lat, branch.lon, branch.radius, Date.now())
+          .run()
+      }
+      await insertAudit(db, c.get('user').id, 'branches_changed', String(branches.length))
+      return c.json({ branches })
+    }
+    return c.json({ error: 'ข้อมูลไม่ถูกต้อง' }, 400)
+  })
+
+  /* --------------------------- Edit attendance (manager) --------------------- */
+
+  app.put('/api/team/attendance/:id', async (c) => {
+    const denied = await guard(c, authenticate, 'auth')
+    if (denied) return denied
+    if (!(await isManagerOrOwner(c.req.raw, c.get('user'), c.env, c.get('db')))) return c.json({ error: 'forbidden' }, 403)
+    const id = c.req.param('id')
+    const body = await c.req.json().catch(() => null)
+    if (!body || typeof body !== 'object' || Array.isArray(body))
+      return c.json({ error: 'ข้อมูลไม่ถูกต้อง' }, 400)
+    const record = body as Record<string, unknown>
+    const db = c.get('db')
+    await ensureSchema(db)
+    const existing = await db
+      .prepare('SELECT id, owner_sub, kind, at, day, note FROM attendance WHERE id = ?')
+      .bind(id)
+      .first<{ id: string; owner_sub: string; kind: string; at: number; day: string; note: string | null }>()
+    if (!existing) return c.json({ error: 'ไม่พบรายการ' }, 404)
+    const reason = typeof record.reason === 'string' ? record.reason.trim() : ''
+    if (!reason) return c.json({ error: 'กรุณาระบุเหตุผล' }, 400)
+    if (reason.length > 200) return c.json({ error: 'เหตุผลยาวเกิน 200 ตัวอักษร' }, 400)
+    const updates: string[] = []
+    const binds: (string | number | null)[] = []
+    if (record.kind !== undefined) {
+      if (record.kind !== 'in' && record.kind !== 'out')
+        return c.json({ error: 'ประเภทไม่ถูกต้อง' }, 400)
+      updates.push('kind = ?')
+      binds.push(record.kind)
+    }
+    if (record.at !== undefined) {
+      if (typeof record.at !== 'number' || !Number.isFinite(record.at))
+        return c.json({ error: 'เวลาไม่ถูกต้อง' }, 400)
+      updates.push('at = ?')
+      binds.push(record.at)
+      updates.push('day = ?')
+      binds.push(dayKeyOf(record.at))
+    }
+    if (record.note !== undefined) {
+      if (record.note !== null && typeof record.note !== 'string')
+        return c.json({ error: 'หมายเหตุไม่ถูกต้อง' }, 400)
+      updates.push('note = ?')
+      binds.push(record.note === null ? null : String(record.note).trim())
+    }
+    if (!updates.length) return c.json({ error: 'ไม่มีข้อมูลที่จะแก้ไข' }, 400)
+    binds.push(id)
+    await db
+      .prepare(`UPDATE attendance SET ${updates.join(', ')} WHERE id = ?`)
+      .bind(...binds)
+      .run()
+    await insertAudit(
+      db,
+      c.get('user').id,
+      'attendance_edited',
+      `${existing.owner_sub}: ${existing.kind}@${existing.at} -> ${JSON.stringify(record)} reason=${reason}`.slice(0, 500),
+    )
+    return c.json({ ok: true })
+  })
+
+  /* --------------------------- Trends (manager) ----------------------------- */
+
+  app.get('/api/team/trends', async (c) => {
+    const denied = await guard(c, authenticate, 'auth')
+    if (denied) return denied
+    if (!(await isManagerOrOwner(c.req.raw, c.get('user'), c.env, c.get('db')))) return c.json({ error: 'forbidden' }, 403)
+    const month = c.req.query('month')
+    if (!month || !isMonthKey(month)) return c.json({ error: 'เดือนไม่ถูกต้อง' }, 400)
+    const db = c.get('db')
+    await ensureSchema(db)
+    const start = `${month}-01`
+    const end = lastDayOfMonth(month)
+    const rows = await db
+      .prepare(
+        'SELECT day, kind, COUNT(*) AS n FROM attendance WHERE day >= ? AND day <= ? GROUP BY day, kind ORDER BY day',
+      )
+      .bind(start, end)
+      .all<{ day: string; kind: string; n: number }>()
+    const byDay = new Map<string, { in: number; out: number }>()
+    for (const row of rows.results) {
+      const entry = byDay.get(row.day) ?? { in: 0, out: 0 }
+      if (row.kind === 'in') entry.in += row.n
+      else if (row.kind === 'out') entry.out += row.n
+      byDay.set(row.day, entry)
+    }
+    const days = [...byDay.entries()].map(([day, value]) => ({
+      day,
+      checkIns: value.in,
+      checkOuts: value.out,
+    }))
+    return c.json({ month, days })
+  })
+
   /* --------------------------- QR check-in (manager) ------------------------ */
 
   /** Records that the employee accepted the required announcements today. */
@@ -1808,4 +2032,26 @@ export async function runDailyNotify(env: Env): Promise<void> {
     }
   }
   await insertAudit(db, recipients[0] ?? 'system', 'daily_notify_auto', today)
+}
+
+export async function runDailyBackup(env: Env): Promise<void> {
+  const db = env.DB
+  if (!db) return
+  await ensureSchema(db)
+  const now = Date.now()
+  const payload = JSON.stringify({
+    attendance: await db.prepare('SELECT * FROM attendance').all(),
+    employees: await db.prepare('SELECT * FROM employees').all(),
+    settings: await db.prepare('SELECT * FROM settings').all(),
+    branches: await db.prepare('SELECT * FROM branches').all(),
+  })
+  await db
+    .prepare('INSERT INTO backups (id, created_at, kind, payload) VALUES (?, ?, ?, ?)')
+    .bind(crypto.randomUUID(), now, 'daily', payload)
+    .run()
+  await db
+    .prepare('DELETE FROM backups WHERE created_at < ?')
+    .bind(now - 7 * 24 * 60 * 60 * 1000)
+    .run()
+  await insertAudit(db, 'system', 'daily_backup', new Date(now).toISOString())
 }

@@ -1,4 +1,4 @@
-import { createApp, runDailyNotify } from './app'
+import { createApp, runDailyNotify, runDailyBackup } from './app'
 import { recordError } from './db'
 import type { Env } from './auth'
 
@@ -43,5 +43,6 @@ export default {
     ctx: ExecutionContext,
   ): Promise<void> {
     ctx.waitUntil(runDailyNotify(env))
+    ctx.waitUntil(runDailyBackup(env))
   },
 }

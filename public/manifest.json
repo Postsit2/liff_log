@@ -1,0 +1,16 @@
+{
+  "name": "ลงเวลาเข้า–ออกงาน · LINE Check-in",
+  "short_name": "ลงเวลา",
+  "description": "ระบบลงเวลาเข้า-ออกงานผ่าน LINE",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#06C755",
+  "theme_color": "#06C755",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

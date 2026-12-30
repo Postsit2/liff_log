@@ -56,6 +56,7 @@ export async function punch(
   file?: File,
   noCamera?: boolean,
   qrToken?: string,
+  deviceId?: string,
 ): Promise<AttendanceState> {
   if (file) {
     const formData = new FormData()
@@ -64,6 +65,7 @@ export async function punch(
       formData.append('lat', String(coords.lat))
       formData.append('lon', String(coords.lon))
     }
+    if (deviceId) formData.append('deviceId', deviceId)
     formData.append('file', file)
     const response = await fetch('/api/attendance', {
       method: 'POST',
@@ -72,18 +74,64 @@ export async function punch(
     })
     return readJson<AttendanceState>(response)
   }
-  const body: { kind: PunchKind; lat?: number; lon?: number; noCamera?: boolean; qrToken?: string } = { kind }
+  const body: {
+    kind: PunchKind
+    lat?: number
+    lon?: number
+    noCamera?: boolean
+    qrToken?: string
+    deviceId?: string
+  } = { kind }
   if (coords) {
     body.lat = coords.lat
     body.lon = coords.lon
   }
   if (noCamera) body.noCamera = true
   if (qrToken) body.qrToken = qrToken
+  if (deviceId) body.deviceId = deviceId
   const response = await fetch(
     '/api/attendance',
     request(token, { method: 'POST', body: JSON.stringify(body) }),
   )
   return readJson<AttendanceState>(response)
+}
+
+export async function getBranches(token: string | null): Promise<{ id: string; name: string; lat: number; lon: number; radius: number }[]> {
+  const response = await fetch('/api/team/branches', request(token))
+  const data = await readJson<{ branches: { id: string; name: string; lat: number; lon: number; radius: number }[] }>(response)
+  return data.branches
+}
+
+export async function saveBranches(
+  token: string | null,
+  branches: { id?: string; name: string; lat: number; lon: number; radius: number }[],
+): Promise<void> {
+  const response = await fetch(
+    '/api/team/branches',
+    request(token, { method: 'PUT', body: JSON.stringify({ branches }) }),
+  )
+  await readJson(response)
+}
+
+export async function editAttendance(
+  token: string | null,
+  id: string,
+  patch: { kind?: 'in' | 'out'; at?: number; note?: string | null; reason: string },
+): Promise<void> {
+  const response = await fetch(
+    `/api/team/attendance/${id}`,
+    request(token, { method: 'PUT', body: JSON.stringify(patch) }),
+  )
+  await readJson(response)
+}
+
+export async function getTrends(
+  token: string | null,
+  month: string,
+): Promise<{ day: string; checkIns: number; checkOuts: number }[]> {
+  const response = await fetch(`/api/team/trends?month=${encodeURIComponent(month)}`, request(token))
+  const data = await readJson<{ days: { day: string; checkIns: number; checkOuts: number }[] }>(response)
+  return data.days
 }
 
 export async function getTeamReport(

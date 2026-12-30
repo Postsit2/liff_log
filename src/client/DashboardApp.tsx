@@ -42,6 +42,8 @@ import {
   deleteHoliday,
   saveHoliday,
   saveOfficeSettings,
+  getBranches,
+  saveBranches,
   saveWorkStart,
   setMemberLeave,
 } from './lib/api'
@@ -682,6 +684,8 @@ export function DashboardApp() {
   const [officeLon, setOfficeLon] = useState('')
   const [officeRadius, setOfficeRadius] = useState('100')
   const [savingOffice, setSavingOffice] = useState(false)
+  const [branchesText, setBranchesText] = useState('[]')
+  const [savingBranches, setSavingBranches] = useState(false)
   const [managerIds, setManagerIds] = useState<string[]>([])
   const [managerEnvCount, setManagerEnvCount] = useState(0)
   const [managerIdInput, setManagerIdInput] = useState('')
@@ -765,6 +769,11 @@ export function DashboardApp() {
       setOfficeLat(next.office.lat === null ? '' : String(next.office.lat))
       setOfficeLon(next.office.lon === null ? '' : String(next.office.lon))
       setOfficeRadius(next.office.radius === null ? '100' : String(next.office.radius))
+      try {
+        setBranchesText(JSON.stringify(await getBranches(token), null, 2))
+      } catch {
+        // ignore
+      }
       try {
         setAudit(await getAuditLog(token))
       } catch {
@@ -1178,6 +1187,42 @@ export function DashboardApp() {
                   </button>
                 </div>
               </div>
+            </section>
+
+            <section className="mt-4 rounded-[24px] border border-white bg-white/85 p-3.5 shadow-[0_20px_50px_-44px_rgba(15,23,42,0.4)] backdrop-blur-xl">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-[12.5px] font-extrabold text-slate-700">สาขา (JSON)</h2>
+                <button
+                  type="button"
+                  disabled={savingBranches}
+                  onClick={async () => {
+                    try {
+                      const parsed = JSON.parse(branchesText)
+                      if (!Array.isArray(parsed)) throw new Error('invalid')
+                      setSavingBranches(true)
+                      await saveBranches(token, parsed)
+                      setError(null)
+                      await load()
+                    } catch (caught) {
+                      setError(messageOf(caught))
+                    } finally {
+                      setSavingBranches(false)
+                    }
+                  }}
+                  className="rounded-xl bg-[#06C755] px-3 py-1.5 text-[11px] font-bold text-white disabled:opacity-60"
+                >
+                  {savingBranches ? 'กำลังบันทึก…' : 'บันทึกสาขา'}
+                </button>
+              </div>
+              <textarea
+                value={branchesText}
+                onChange={(event) => setBranchesText(event.target.value)}
+                rows={6}
+                className="mt-3 w-full rounded-xl border border-slate-200 bg-white p-2 font-mono text-[11px] text-slate-700 outline-none focus:border-[#06C755]"
+              />
+              <p className="mt-1 text-[10.5px] text-slate-400">
+                {'รูปแบบ: [{"name":"สาขา A","lat":13.7,"lon":100.5,"radius":100}]'}
+              </p>
             </section>
 
             <section className="mt-4 rounded-[24px] border border-white bg-white/85 p-3.5 shadow-[0_20px_50px_-44px_rgba(15,23,42,0.4)] backdrop-blur-xl">

@@ -32,6 +32,10 @@ const schema = [
     day TEXT NOT NULL,
     note TEXT,
     photo_key TEXT,
+    lat REAL,
+    lon REAL,
+    branch_id TEXT,
+    device_id TEXT,
     created_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS attendance_owner_at ON attendance(owner_sub, at DESC)`,
@@ -107,6 +111,21 @@ const schema = [
     acked_at INTEGER NOT NULL,
     PRIMARY KEY (owner_sub, announcement_id, day)
   )`,
+  `CREATE TABLE IF NOT EXISTS branches (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    lat REAL NOT NULL,
+    lon REAL NOT NULL,
+    radius INTEGER NOT NULL DEFAULT 100,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS backups (
+    id TEXT PRIMARY KEY,
+    created_at INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    payload TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS backups_created ON backups(created_at DESC)`,
 ]
 
 const ready = new WeakMap<D1Database, Promise<void>>()
@@ -143,6 +162,31 @@ export function ensureSchema(db: D1Database): Promise<void> {
         }
         try {
           await db.prepare('ALTER TABLE qr_announcement_acks ADD COLUMN version INTEGER NOT NULL DEFAULT 0').run()
+        } catch {
+          // Column already exists; ignore.
+        }
+        try {
+          await db.prepare('ALTER TABLE attendance ADD COLUMN branch_id TEXT').run()
+        } catch {
+          // Column already exists; ignore.
+        }
+        try {
+          await db.prepare('ALTER TABLE attendance ADD COLUMN device_id TEXT').run()
+        } catch {
+          // Column already exists; ignore.
+        }
+        try {
+          await db.prepare('ALTER TABLE attendance ADD COLUMN lat REAL').run()
+        } catch {
+          // Column already exists; ignore.
+        }
+        try {
+          await db.prepare('ALTER TABLE attendance ADD COLUMN lon REAL').run()
+        } catch {
+          // Column already exists; ignore.
+        }
+        try {
+          await db.prepare('ALTER TABLE attendance ADD COLUMN branch_id TEXT').run()
         } catch {
           // Column already exists; ignore.
         }

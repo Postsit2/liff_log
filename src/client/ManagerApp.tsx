@@ -17,6 +17,7 @@ import type {
   Session,
   TeamMember,
   TeamReport,
+  AttendanceRecord,
 } from '../shared/types'
 import { connectLiff } from './lib/liff'
 import type { ShiftConfig } from './lib/api'
@@ -31,6 +32,10 @@ import {
   getLeaveRequests,
   getSession,
   getTeamReport,
+  getBranches,
+  saveBranches,
+  editAttendance,
+  getTrends,
   notifyDaily,
   saveEmployeeShift,
   saveEmployeeNickname,
@@ -167,6 +172,7 @@ function MemberRow({
   canDelete,
   onToggleLeave,
   onDeleteRecord,
+  onEditRecord,
   onSaveEmployee,
   onDeleteEmployee,
 }: {
@@ -181,6 +187,7 @@ function MemberRow({
   canDelete: boolean
   onToggleLeave: (member: TeamMember) => void
   onDeleteRecord: (id: string) => void
+  onEditRecord: (record: AttendanceRecord) => void
   onSaveEmployee: (member: TeamMember, patch: { name?: string; nickname?: string; shift?: string }) => void
   onDeleteEmployee: (member: TeamMember) => void
 }) {
@@ -396,6 +403,14 @@ function MemberRow({
                 )}
               </span>
               {canManage && (
+              <>
+              <button
+                type="button"
+                onClick={() => onEditRecord(record)}
+                className="rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-bold text-slate-600 transition hover:bg-slate-100"
+              >
+                แก้ไข
+              </button>
               <button
                 type="button"
                 onClick={() => onDeleteRecord(record.id)}
@@ -404,6 +419,7 @@ function MemberRow({
               >
                 {busyDeleteId === record.id ? '…' : 'ลบ'}
               </button>
+              </>
               )}
             </li>
           ))}
@@ -1102,6 +1118,35 @@ export function ManagerApp() {
     [busyDeleteId, token, load],
   )
 
+  const editRecord = useCallback(
+    async (record: AttendanceRecord) => {
+      const reason = window.prompt('เหตุผลในการแก้ไขเวลา')
+      if (!reason) return
+      const nextTime = window.prompt(
+        'เวลาใหม่ (YYYY-MM-DDTHH:MM)',
+        new Date(record.at).toISOString().slice(0, 16),
+      )
+      if (!nextTime) return
+      const at = Date.parse(nextTime)
+      if (!Number.isFinite(at)) {
+        setError('เวลาไม่ถูกต้อง')
+        return
+      }
+      setError(null)
+      try {
+        await editAttendance(token, record.id, {
+          kind: record.kind as 'in' | 'out',
+          at,
+          reason,
+        })
+        await load()
+      } catch (caught) {
+        setError(messageOf(caught))
+      }
+    },
+    [token, load],
+  )
+
   const saveEmployee = useCallback(
     async (member: TeamMember, patch: { name?: string; nickname?: string; shift?: string }) => {
       if (busyEmployeeId) return
@@ -1263,6 +1308,42 @@ export function ManagerApp() {
                     className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-[12.5px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
                   />
                 </label>
+                <button
+                  type="button"
+                  disabled={!report}
+                  onClick={() => {
+                    if (!report) return
+                    const escape = (value: string) =>
+                      `"${String(value).replace(/"/g, '""')}"`
+                    const lines = [
+                      ['ชื่อ', 'เข้า', 'ออก', 'นาทีวันนี้', 'นาทีเดือนนี้', 'สถานะ'].join(','),
+                    ]
+                    for (const member of report.members) {
+                      lines.push(
+                        [
+                          escape(member.name),
+                          escape(member.day.inAt ? new Date(member.day.inAt).toLocaleString('th-TH') : '-'),
+                          escape(member.day.outAt ? new Date(member.day.outAt).toLocaleString('th-TH') : '-'),
+                          member.day.minutes,
+                          member.month.minutes,
+                          escape(member.status),
+                        ].join(','),
+                      )
+                    }
+                    const blob = new Blob(['\uFEFF' + lines.join('\n')], {
+                      type: 'text/csv;charset=utf-8',
+                    })
+                    const url = URL.createObjectURL(blob)
+                    const link = document.createElement('a')
+                    link.href = url
+                    link.download = `attendance-${date}.csv`
+                    link.click()
+                    URL.revokeObjectURL(url)
+                  }}
+                  className="inline-flex h-10 items-center justify-center rounded-xl border border-slate-200 bg-white px-3 text-[12px] font-bold text-slate-600 transition hover:bg-slate-50 disabled:opacity-50"
+                >
+                  ดาวน์โหลด CSV
+                </button>
                 <label className="flex flex-col gap-1">
                   <span className="flex items-center gap-1 text-[10.5px] font-bold text-slate-400">
                     เวลาเข้างานมาตรฐาน
@@ -1490,6 +1571,7 @@ export function ManagerApp() {
                       canDelete={Boolean(session?.canManage)}
                       onToggleLeave={toggleLeave}
                       onDeleteRecord={deleteRecord}
+                      onEditRecord={editRecord}
                       onSaveEmployee={saveEmployee}
                       onDeleteEmployee={deleteEmployee}
                     />

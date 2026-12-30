@@ -1,6 +1,12 @@
 import { createRoot } from 'react-dom/client'
 import './style.css'
 
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {})
+  })
+}
+
 // /dashboard opens the admin dashboard; /manager opens the team view; /qr shows
 // the rotating QR for another device; every other path opens the check-in page.
 const path = window.location.pathname.replace(/\/+$/, '')
