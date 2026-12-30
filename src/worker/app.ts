@@ -663,6 +663,18 @@ export function createApp(authenticate: Authenticate = currentUser) {
         workStart = null
       }
     }
+    let recentErrors: unknown[] = []
+    if (c.env.DB) {
+      try {
+        await ensureSchema(c.env.DB)
+        const rows = await c.env.DB
+          .prepare('SELECT event,path,method,error_message,error_stack,at FROM error_log ORDER BY at DESC LIMIT 5')
+          .all()
+        recentErrors = rows.results ?? []
+      } catch {
+        recentErrors = []
+      }
+    }
     return c.json({
       mode: identityMode(c.req.raw, c.env),
       database: Boolean(c.env.DB),
@@ -670,6 +682,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
       channelCount: channelIds(c.env).length,
       managerCount: managerIds(c.env).length,
       workStart: workStart ?? c.env.WORK_START_TIME ?? '09:00',
+      recentErrors,
     })
   })
   app.use('/api/*', async (c, next) => {
