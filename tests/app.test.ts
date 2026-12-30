@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from 'bun:test'
+import { afterAll, beforeAll, expect, setSystemTime, test } from 'bun:test'
 import { Miniflare } from 'miniflare'
 import { createApp } from '../src/worker/app'
 import { currentUser, type Env } from '../src/worker/auth'
@@ -483,4 +483,141 @@ test('managers can edit holidays and shift configs with validation', async () =>
       )
     ).status,
   ).toBe(403)
+})
+
+test('QR check-in needs a fresh manager QR; auto mode skips it before 06:00 only inside the office area', async () => {
+  const bossEnv = { ...env, MANAGER_LINE_IDS: 'boss' }
+  const asBoss = (path: string, method = 'GET', body?: unknown) =>
+    app.request(
+      `https://app.example.test${path}`,
+      {
+        method,
+        headers: { 'test-user': 'boss', 'Content-Type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      },
+      bossEnv,
+    )
+  const asUser = (user: string, body?: unknown) =>
+    call('/api/attendance', user, body === undefined ? 'GET' : 'POST', body)
+
+  // Mode "on": every check-in needs a valid QR token.
+  expect((await asBoss('/api/team/settings', 'PUT', { qrMode: 'on' })).status).toBe(200)
+  const stateOn = (await (await asUser('qruser')).json()) as { qrRequired?: boolean }
+  expect(stateOn.qrRequired).toBe(true)
+  expect((await asUser('qruser', { kind: 'in', noCamera: true })).status).toBe(400)
+  expect(
+    (await asUser('qruser', { kind: 'in', noCamera: true, qrToken: 'not-a-real-token' })).status,
+  ).toBe(400)
+  const issued = (await (
+    await asBoss('/api/team/qr-token', 'POST', {})
+  ).json()) as { token: string; expiresAt: number }
+  expect(issued.token.length).toBeGreaterThan(20)
+  expect(issued.expiresAt).toBeGreaterThan(Date.now())
+  expect(
+    (await asUser('qruser', { kind: 'in', noCamera: true, qrToken: issued.token })).status,
+  ).toBe(201)
+  expect((await asUser('qruser')).status).toBe(200)
+
+  // Expired QR tokens are rejected.
+  const expired = (await (
+    await asBoss('/api/team/qr-token', 'POST', {})
+  ).json()) as { token: string }
+  const db = env.DB!
+  await db
+    .prepare('UPDATE qr_codes SET expires_at = ? WHERE token = ?')
+    .bind(Date.now() - 1_000, expired.token)
+    .run()
+  expect(
+    (await asUser('qruser2', { kind: 'in', noCamera: true, qrToken: expired.token })).status,
+  ).toBe(400)
+
+  // Mode "auto" + office geofence: before 06:00 Bangkok no scan is needed,
+  // but the GPS position must be inside the office radius.
+  expect((await asBoss('/api/team/settings', 'PUT', { qrMode: 'auto' })).status).toBe(200)
+  expect(
+    (
+      await asBoss('/api/team/settings', 'PUT', {
+        officeLat: 13.7563,
+        officeLon: 100.5018,
+        officeRadius: 100,
+      })
+    ).status,
+  ).toBe(200)
+  try {
+    setSystemTime(new Date('2026-12-31T05:30:00+07:00'))
+    const stateAuto = (await (await asUser('qruser3')).json()) as { qrRequired?: boolean }
+    expect(stateAuto.qrRequired).toBe(false)
+    expect(
+      (await asUser('qruser3', { kind: 'in', noCamera: true, lat: 13.7563, lon: 100.5018 }))
+        .status,
+    ).toBe(201)
+    expect(
+      (await asUser('qruser4', { kind: 'in', noCamera: true, lat: 13.75, lon: 100.6 })).status,
+    ).toBe(403)
+    expect(
+      (await asUser('qruser4', { kind: 'in', noCamera: true })).status,
+    ).toBe(400)
+    // After 06:00 the QR is required again.
+    setSystemTime(new Date('2026-12-31T06:00:00+07:00'))
+    expect(
+      (await asUser('qruser5', { kind: 'in', noCamera: true, lat: 13.7563, lon: 100.5018 }))
+        .status,
+    ).toBe(400)
+  } finally {
+    setSystemTime()
+  }
+
+  // A manager can create a link that another device opens without login.
+  const linkResponse = await asBoss('/api/team/qr-link', 'POST', {})
+  expect(linkResponse.status).toBe(200)
+  const linkBody = (await linkResponse.json()) as { url: string; key: string }
+  expect(linkBody.url).toContain(`/qr?key=${linkBody.key}`)
+  expect((await asBoss('/api/team/qr-link', 'POST', {})).status).toBe(200)
+  expect((await call(`/api/qr?key=${linkBody.key}`)).status).toBe(200)
+  expect((await call('/api/qr?key=wrong')).status).toBe(403)
+  expect((await call('/api/qr')).status).toBe(403)
+  const publicToken = (await (
+    await call(`/api/qr?key=${linkBody.key}`)
+  ).json()) as { token: string; expiresAt: number }
+  expect(publicToken.expiresAt).toBeGreaterThan(Date.now())
+  expect(
+    (
+      await asUser('qrlinkuser', {
+        kind: 'in',
+        noCamera: true,
+        qrToken: publicToken.token,
+        lat: 13.7563,
+        lon: 100.5018,
+      })
+    ).status,
+  ).toBe(201)
+  expect(
+    (
+      await app.request('https://app.example.test/api/team/qr-link', {
+        method: 'POST',
+        headers: { 'test-user': 'alice', 'Content-Type': 'application/json' },
+        body: '{}',
+      }, env)
+    ).status,
+  ).toBe(403)
+  // Resetting the link kills the old key and creates a working new one.
+  const resetResponse = await asBoss('/api/team/qr-link/reset', 'POST', {})
+  expect(resetResponse.status).toBe(200)
+  const resetBody = (await resetResponse.json()) as { url: string; key: string }
+  expect(resetBody.key).not.toBe(linkBody.key)
+  expect((await call(`/api/qr?key=${linkBody.key}`)).status).toBe(403)
+  expect((await call(`/api/qr?key=${resetBody.key}`)).status).toBe(200)
+
+  // Reset to off so later runs start from the default.
+  expect((await asBoss('/api/team/settings', 'PUT', { qrMode: 'off' })).status).toBe(200)
+  expect(
+    (
+      await asUser('plainuser', {
+        kind: 'in',
+        noCamera: true,
+        lat: 13.7563,
+        lon: 100.5018,
+      })
+    ).status,
+  ).toBe(201)
 })

@@ -14,6 +14,7 @@ type LiffSdk = {
   isInClient?(): boolean
   getProfile(): Promise<LiffProfile>
   getIDToken(): string | null
+  scanCodeV2?(): Promise<{ value: string }>
 }
 
 declare global {
@@ -56,6 +57,18 @@ async function connect(): Promise<LiffSession | null> {
 
   const profile = await sdk.getProfile()
   return { profile, idToken }
+}
+
+/**
+ * Scan a QR with LINE's built-in scanner. Returns null when the native scanner
+ * is not available (for example an external browser or a preview build).
+ */
+export async function scanQrWithLine(): Promise<string | null> {
+  const sdk = window.liff
+  if (!sdk || typeof sdk.scanCodeV2 !== 'function') return null
+  if (!(sdk.isInClient?.() ?? false)) return null
+  const result = await sdk.scanCodeV2()
+  return result?.value ?? null
 }
 
 export function connectLiff(): Promise<LiffSession | null> {

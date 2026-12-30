@@ -6,6 +6,7 @@ import type {
   DaySummary,
   IdentityMode,
   PunchKind,
+  QrMode,
   ShiftKey,
   TeamMember,
   TeamReport,
@@ -50,7 +51,42 @@ const NOTE_LIMIT = 200
 const WORK_START_DEFAULT = '09:00'
 const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/
 const WORK_START_KEY = 'work_start'
+const QR_MODE_KEY = 'qr_mode'
+const QR_DISPLAY_KEY_KEY = 'qr_display_key'
+const QR_TOKEN_TTL_MS = 60_000
+const AUTO_QR_FREE_BEFORE_MINUTES = 6 * 60
 const BANGKOK_OFFSET = 7 * 60 * 60 * 1000
+
+type QrSettings = { enabled: boolean; mode: QrMode; officeReady: boolean }
+
+function readQrMode(raw: string | null): QrMode {
+  return raw === 'on' || raw === 'auto' ? raw : 'off'
+}
+
+/** Decides whether a check-in at `at` needs a QR scan from a manager. */
+function qrRequiredFor(qr: QrSettings, kind: PunchKind, at: number): boolean {
+  if (kind !== 'in') return false
+  if (qr.mode === 'off') return false
+  if (qr.mode === 'on') return true
+  // Auto mode: before 06:00 no scan is needed, but only when the office
+  // geofence is configured so the location is still checked.
+  if (bangkokMinutes(at) < AUTO_QR_FREE_BEFORE_MINUTES && qr.officeReady) return false
+  return true
+}
+
+async function readQrSettings(db: D1Database): Promise<QrSettings> {
+  const [modeRaw, officeLat, officeLon, officeRadius] = await Promise.all([
+    getSetting(db, QR_MODE_KEY),
+    getSetting(db, 'office_lat'),
+    getSetting(db, 'office_lon'),
+    getSetting(db, 'office_radius'),
+  ])
+  return {
+    enabled: readQrMode(modeRaw) !== 'off',
+    mode: readQrMode(modeRaw),
+    officeReady: Boolean(officeLat && officeLon && officeRadius),
+  }
+}
 
 type TeamRow = AttendanceRow & { owner_sub: string }
 
@@ -92,6 +128,7 @@ function readKind(body: unknown): {
   lat: number | null
   lon: number | null
   noCamera: boolean
+  qrToken: string | null
 } | null {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null
   const record = body as Record<string, unknown>
@@ -102,7 +139,8 @@ function readKind(body: unknown): {
         key !== 'note' &&
         key !== 'lat' &&
         key !== 'lon' &&
-        key !== 'noCamera',
+        key !== 'noCamera' &&
+        key !== 'qrToken',
     )
   ) {
     return null
@@ -128,7 +166,31 @@ function readKind(body: unknown): {
     lon = record.lon
   }
   const noCamera = record.noCamera === true
-  return { kind: record.kind, note, lat, lon, noCamera }
+  let qrToken: string | null = null
+  if (record.qrToken !== undefined) {
+    if (typeof record.qrToken !== 'string' || record.qrToken.length > 200) return null
+    qrToken = record.qrToken.trim() || null
+  }
+  return { kind: record.kind, note, lat, lon, noCamera, qrToken }
+}
+
+async function issueQrToken(
+  db: D1Database,
+  createdBy: string,
+): Promise<{ token: string; expiresAt: number }> {
+  const now = Date.now()
+  await db
+    .prepare('DELETE FROM qr_codes WHERE expires_at < ?')
+    .bind(now - 60 * 60 * 1000)
+    .run()
+  const token =
+    crypto.randomUUID().replace(/-/g, '') + crypto.randomUUID().replace(/-/g, '')
+  const expiresAt = now + QR_TOKEN_TTL_MS
+  await db
+    .prepare('INSERT INTO qr_codes (token, created_by, expires_at, created_at) VALUES (?, ?, ?, ?)')
+    .bind(token, createdBy, expiresAt, now)
+    .run()
+  return { token, expiresAt }
 }
 
 async function isManagerOrOwner(
@@ -228,7 +290,7 @@ const buildTeamReport = async (
 ): Promise<TeamReport> => {
   const monthStartMs = Date.parse(`${month}-01T00:00:00+07:00`)
   const monthEndMs = Date.parse(`${lastDayOfMonth(month)}T23:59:59+07:00`)
-  const [employees, monthRows, leaveRows, holidayRows, auditRows, savedStart, officeLat, officeLon, officeRadius, savedShifts] =
+  const [employees, monthRows, leaveRows, holidayRows, auditRows, savedStart, officeLat, officeLon, officeRadius, savedShifts, savedQrMode] =
     await Promise.all([
       db
         .prepare('SELECT owner_sub, name, picture, shift FROM employees ORDER BY name')
@@ -256,6 +318,7 @@ const buildTeamReport = async (
       getSetting(db, 'office_lon'),
       getSetting(db, 'office_radius'),
       getSetting(db, 'shift_configs'),
+      getSetting(db, QR_MODE_KEY),
     ])
 
   const candidate = savedStart ?? env.WORK_START_TIME ?? WORK_START_DEFAULT
@@ -451,6 +514,7 @@ const buildTeamReport = async (
     month,
     mode,
     workStart,
+    qrMode: readQrMode(savedQrMode),
     office: {
       lat: officeLat ? Number(officeLat) : null,
       lon: officeLon ? Number(officeLon) : null,
@@ -581,12 +645,15 @@ export function createApp(authenticate: Authenticate = currentUser) {
       .prepare('SELECT shift FROM employees WHERE owner_sub = ?')
       .bind(user.id)
       .first<{ shift: string | null }>()
+    const qr = await readQrSettings(db)
     return {
       user,
       mode: identityMode(c.req.raw, c.env),
       shift: (employee?.shift as ShiftKey | null) ?? null,
       today,
       days,
+      qrRequired: qrRequiredFor(qr, 'in', Date.now()),
+      qrMode: qr.mode,
     }
   }
 
@@ -709,6 +776,19 @@ export function createApp(authenticate: Authenticate = currentUser) {
       return c.json({ error: 'คุณลงเวลาเข้างานแล้ว กรุณาลงเวลาออกงานก่อน' }, 409)
     if (parsed.kind === 'out' && !isOpen)
       return c.json({ error: 'ยังไม่มีเวลาเข้างาน กรุณาลงเวลาเข้างานก่อน' }, 409)
+
+    // QR check-in: a manager shows a rotating QR that the employee scans.
+    const qr = await readQrSettings(db)
+    if (qrRequiredFor(qr, parsed.kind, Date.now())) {
+      if (!parsed.qrToken)
+        return c.json({ error: 'กรุณาสแกน QR จากผู้จัดการเพื่อลงเวลาเข้างาน' }, 400)
+      const code = await db
+        .prepare('SELECT expires_at FROM qr_codes WHERE token = ?')
+        .bind(parsed.qrToken)
+        .first<{ expires_at: number }>()
+      if (!code || code.expires_at <= Date.now())
+        return c.json({ error: 'QR หมดอายุหรือไม่ถูกต้อง กรุณาสแกน QR ใหม่' }, 400)
+    }
 
     // Require a selfie photo on check-in when storage is available.
     const files = c.env.FILES
@@ -1094,6 +1174,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
       'officeLat',
       'officeLon',
       'officeRadius',
+      'qrMode',
     ])
     if (Object.keys(record).some((key) => !allowed.has(key)))
       return c.json({ error: 'ข้อมูลการตั้งค่าไม่ถูกต้อง' }, 400)
@@ -1128,8 +1209,55 @@ export function createApp(authenticate: Authenticate = currentUser) {
     if (record.officeLat !== undefined || record.officeLon !== undefined || record.officeRadius !== undefined) {
       await insertAudit(db, user.id, 'office_settings_changed', null)
     }
+    if (record.qrMode !== undefined) {
+      if (record.qrMode !== 'off' && record.qrMode !== 'on' && record.qrMode !== 'auto')
+        return c.json({ error: 'ค่าการสแกน QR ไม่ถูกต้อง' }, 400)
+      await setSetting(db, QR_MODE_KEY, record.qrMode)
+      await insertAudit(db, user.id, 'qr_mode_changed', record.qrMode)
+    }
 
     return c.json({ ok: true })
+  })
+
+  /* --------------------------- QR check-in (manager) ------------------------ */
+
+  app.post('/api/team/qr-token', async (c) => {
+    const issued = await issueQrToken(c.get('db'), c.get('user').id)
+    return c.json(issued)
+  })
+
+  /** Stable link a manager can send to another device (e.g. a shop tablet). */
+  app.post('/api/team/qr-link', async (c) => {
+    const db = c.get('db')
+    let key = await getSetting(db, QR_DISPLAY_KEY_KEY)
+    if (!key) {
+      key = crypto.randomUUID().replace(/-/g, '') + crypto.randomUUID().replace(/-/g, '')
+      await setSetting(db, QR_DISPLAY_KEY_KEY, key)
+      await insertAudit(db, c.get('user').id, 'qr_link_created', null)
+    }
+    const url = `${new URL(c.req.url).origin}/qr?key=${key}`
+    return c.json({ url, key })
+  })
+
+  /** Invalidates the old display link and creates a new one. */
+  app.post('/api/team/qr-link/reset', async (c) => {
+    const db = c.get('db')
+    const key = crypto.randomUUID().replace(/-/g, '') + crypto.randomUUID().replace(/-/g, '')
+    await setSetting(db, QR_DISPLAY_KEY_KEY, key)
+    await insertAudit(db, c.get('user').id, 'qr_link_reset', null)
+    const url = `${new URL(c.req.url).origin}/qr?key=${key}`
+    return c.json({ url, key })
+  })
+
+  /** Public QR display feed for the link above; needs no LINE login. */
+  app.get('/api/qr', async (c) => {
+    const key = c.req.query('key') || ''
+    if (!c.env.DB) return c.json({ error: 'ระบบยังไม่ได้ตั้งค่าฐานข้อมูล' }, 503)
+    await ensureSchema(c.env.DB)
+    const saved = await getSetting(c.env.DB, QR_DISPLAY_KEY_KEY)
+    if (!saved || !key || key !== saved)
+      return c.json({ error: 'ลิงก์ QR ไม่ถูกต้องหรือถูกยกเลิกแล้ว' }, 403)
+    return c.json(await issueQrToken(c.env.DB, 'qr-link'))
   })
 
   /* ------------------------------ shift times (manager) --------------------- */

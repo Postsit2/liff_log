@@ -7,9 +7,11 @@ import {
   Clock,
   Coffee,
   Loader2,
+  QrCode,
   Timer,
   Users,
 } from 'lucide-react'
+import QRCode from 'qrcode'
 import type {
   AttendanceStatus,
   Session,
@@ -40,6 +42,10 @@ import {
   saveHoliday,
   saveOfficeSettings,
   saveWorkStart,
+  saveQrMode,
+  createQrToken,
+  getQrDisplayLink,
+  resetQrDisplayLink,
   setMemberLeave,
 } from './lib/api'
 import {
@@ -664,6 +670,137 @@ function AnomalySection({ report }: { report: TeamReport | null }) {
   )
 }
 
+function QrPanel({ token, onClose }: { token: string | null; onClose: () => void }) {
+  const [dataUrl, setDataUrl] = useState<string | null>(null)
+  const [expiresAt, setExpiresAt] = useState(0)
+  const [error, setError] = useState<string | null>(null)
+  const [now, setNow] = useState(() => Date.now())
+  const [link, setLink] = useState<string | null>(null)
+  const [copied, setCopied] = useState(false)
+  const [resettingLink, setResettingLink] = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+    getQrDisplayLink(token)
+      .then((result) => {
+        if (!cancelled) setLink(result.url)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [token])
+
+  useEffect(() => {
+    let cancelled = false
+    let timer = 0
+    const refresh = async () => {
+      try {
+        const next = await createQrToken(token)
+        const url = await QRCode.toDataURL(next.token, { width: 320, margin: 1 })
+        if (cancelled) return
+        setDataUrl(url)
+        setExpiresAt(next.expiresAt)
+        setError(null)
+        timer = window.setTimeout(refresh, 45_000)
+      } catch (caught) {
+        if (cancelled) return
+        setError(messageOf(caught))
+        timer = window.setTimeout(refresh, 5_000)
+      }
+    }
+    void refresh()
+    const tick = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+      window.clearInterval(tick)
+    }
+  }, [token])
+
+  const remaining = Math.max(0, Math.ceil((expiresAt - now) / 1000))
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+      <div className="w-full max-w-sm rounded-3xl bg-white p-5 text-center shadow-xl">
+        <h3 className="flex items-center justify-center gap-2 text-[15px] font-extrabold text-slate-800">
+          <QrCode className="size-5 text-[#06A34A]" />
+          QR สำหรับพนักงานลงเวลา
+        </h3>
+        <div className="mx-auto mt-4 flex size-64 items-center justify-center rounded-2xl border border-slate-100 bg-white">
+          {dataUrl ? (
+            <img src={dataUrl} alt="QR ลงเวลา" className="size-60" />
+          ) : (
+            <Loader2 className="size-6 animate-spin text-slate-300" />
+          )}
+        </div>
+        <p className="mt-3 text-[12px] font-semibold text-slate-500">
+          ให้พนักงานเปิดหน้าเว็บ → กดปุ่มสแกน QR
+        </p>
+        <p className="mt-1 text-[12px] font-bold text-slate-700 tabular-nums">
+          รหัสเปลี่ยนใน {remaining} วินาที
+        </p>
+        {error && (
+          <p className="mt-2 text-[11.5px] font-semibold text-rose-600">{error}</p>
+        )}
+        {link && (
+          <div className="mt-4 rounded-2xl bg-slate-50 p-3 text-left">
+            <p className="text-[11px] font-bold text-slate-500">
+              ผู้จัดการไม่อยู่ที่ร้าน? ส่งลิงก์นี้ให้เครื่องอื่น (เช่น แท็บเล็ตที่ร้าน) เปิดค้างไว้ได้เลย
+            </p>
+            <p className="mt-1.5 break-all text-[10px] font-medium text-slate-500 select-all">
+              {link}
+            </p>
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(link)
+                  setCopied(true)
+                  window.setTimeout(() => setCopied(false), 2000)
+                } catch {
+                  window.prompt('คัดลอกลิงก์นี้', link)
+                }
+              }}
+              className="mt-2 inline-flex h-8 w-full items-center justify-center rounded-xl bg-[#06C755] text-[11.5px] font-extrabold text-white"
+            >
+              {copied ? 'คัดลอกลิงก์แล้ว' : 'คัดลอกลิงก์ QR'}
+            </button>
+            <button
+              type="button"
+              disabled={resettingLink}
+              onClick={async () => {
+                if (!window.confirm('สร้างลิงก์ใหม่? ลิงก์เดิมและเครื่องที่เปิดค้างไว้จะใช้ไม่ได้ทันที'))
+                  return
+                setResettingLink(true)
+                try {
+                  const result = await resetQrDisplayLink(token)
+                  setLink(result.url)
+                  setCopied(false)
+                } catch (caught) {
+                  setError(messageOf(caught))
+                } finally {
+                  setResettingLink(false)
+                }
+              }}
+              className="mt-1.5 inline-flex h-8 w-full items-center justify-center rounded-xl border border-slate-200 bg-white text-[11px] font-bold text-slate-600 disabled:opacity-60"
+            >
+              {resettingLink ? 'กำลังสร้างลิงก์ใหม่…' : 'ยกเลิกลิงก์เดิม / สร้างลิงก์ใหม่'}
+            </button>
+          </div>
+        )}
+        <button
+          type="button"
+          onClick={onClose}
+          className="mt-4 inline-flex h-11 w-full items-center justify-center rounded-2xl bg-slate-800 text-[13px] font-extrabold text-white"
+        >
+          ปิด
+        </button>
+      </div>
+    </div>
+  )
+}
+
 export function ManagerApp() {
   const [token, setToken] = useState<string | null>(null)
   const [session, setSession] = useState<Session | null>(null)
@@ -679,6 +816,9 @@ export function ManagerApp() {
   const [officeLon, setOfficeLon] = useState('')
   const [officeRadius, setOfficeRadius] = useState('100')
   const [savingOffice, setSavingOffice] = useState(false)
+  const [qrMode, setQrMode] = useState<'off' | 'on' | 'auto'>('off')
+  const [savingQr, setSavingQr] = useState(false)
+  const [showQr, setShowQr] = useState(false)
   const [audit, setAudit] = useState<
     { id: string; actor: string; action: string; detail: string | null; at: number }[]
   >([])
@@ -753,6 +893,7 @@ export function ManagerApp() {
       const next = await getTeamReport(token, date, month)
       setReport(next)
       setWorkStart(next.workStart)
+      setQrMode(next.qrMode ?? 'off')
       if (session.canManage) {
         void acknowledgeNewEmployees(token).catch(() => {})
         setOfficeLat(next.office.lat === null ? '' : String(next.office.lat))
@@ -806,6 +947,19 @@ export function ManagerApp() {
         .then(() => load())
         .catch((caught) => setError(messageOf(caught)))
         .finally(() => setSavingStart(false))
+    },
+    [token, load],
+  )
+
+  const changeQrMode = useCallback(
+    (value: 'off' | 'on' | 'auto') => {
+      setQrMode(value)
+      setSavingQr(true)
+      setError(null)
+      saveQrMode(token, value)
+        .then(() => load())
+        .catch((caught) => setError(messageOf(caught)))
+        .finally(() => setSavingQr(false))
     },
     [token, load],
   )
@@ -1079,6 +1233,41 @@ export function ManagerApp() {
 
             </section>
 
+            {session?.canManage && (
+              <section className="mt-3 rounded-[24px] border border-white bg-white/85 p-3.5 shadow-[0_20px_50px_-44px_rgba(15,23,42,0.4)] backdrop-blur-xl">
+                <div className="flex flex-wrap items-end gap-3">
+                  <label className="flex flex-col gap-1">
+                    <span className="flex items-center gap-1 text-[10.5px] font-bold text-slate-400">
+                      สแกน QR ก่อนลงเวลาเข้างาน
+                      {savingQr && <Loader2 className="size-2.5 animate-spin" />}
+                    </span>
+                    <select
+                      value={qrMode}
+                      onChange={(event) =>
+                        changeQrMode(event.target.value as 'off' | 'on' | 'auto')
+                      }
+                      className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-[12.5px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
+                    >
+                      <option value="off">ปิด — ไม่ต้องสแกน</option>
+                      <option value="on">เปิด — ต้องสแกนทุกครั้ง</option>
+                      <option value="auto">อัตโนมัติ — ก่อน 06:00 ไม่ต้องสแกน (ต้องอยู่ในพื้นที่)</option>
+                    </select>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowQr(true)}
+                    className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-[#06C755] px-4 text-[12.5px] font-extrabold text-white transition hover:bg-[#05b34c]"
+                  >
+                    <QrCode className="size-4" />
+                    แสดง QR ลงเวลา
+                  </button>
+                </div>
+                <p className="mt-2 text-[10.5px] font-medium leading-relaxed text-slate-400">
+                  โหมดอัตโนมัติ: ถ้าลงเวลาก่อน 06:00 น. ไม่ต้องสแกน QR แต่ต้องเปิด GPS และอยู่ในรัศมีออฟฟิศ (ต้องตั้งพิกัดออฟฟิศไว้)
+                </p>
+              </section>
+            )}
+
             <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
               <SummaryCard
                 label="พนักงานทั้งหมด"
@@ -1341,6 +1530,7 @@ export function ManagerApp() {
           </>
         )}
       </div>
+    {showQr && <QrPanel token={token} onClose={() => setShowQr(false)} />}
     {showPdfPreview && report && (
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
         <div className="w-full max-w-md rounded-2xl bg-white p-4 shadow-xl">

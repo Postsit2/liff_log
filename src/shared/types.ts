@@ -43,7 +43,13 @@ export type AttendanceState = {
   today: DaySummary
   /** Newest day first. Includes today when it has records. */
   days: DaySummary[]
+  /** True when check-in now needs a QR scan from a manager. */
+  qrRequired?: boolean
+  /** QR check-in mode setting: off, on, or auto (skip QR before 06:00). */
+  qrMode?: QrMode
 }
+
+export type QrMode = 'off' | 'on' | 'auto'
 
 export type IdentityMode = 'line' | 'preview' | 'setup'
 
@@ -121,6 +127,7 @@ export type TeamReport = {
   mode: IdentityMode
   /** Standard work start time in HH:MM (Bangkok), e.g. "09:00". */
   workStart: string
+  qrMode?: QrMode
   office: { lat: number | null; lon: number | null; radius: number | null }
   members: TeamMember[]
   totals: {

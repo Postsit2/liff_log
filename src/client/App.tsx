@@ -8,16 +8,19 @@ import {
   Loader2,
   LogIn,
   LogOut,
+  QrCode,
   Timer,
   Users,
+  X,
 } from 'lucide-react'
+import jsQR from 'jsqr'
 import type {
   AttendanceState,
   DaySummary,
   PunchKind,
   Session,
 } from '../shared/types'
-import { connectLiff, type LiffProfile } from './lib/liff'
+import { connectLiff, scanQrWithLine, type LiffProfile } from './lib/liff'
 import { getAttendance, getNewEmployeeCount, getOwnLeaveRequests, getSession, punch, requestLeave } from './lib/api'
 import {
   clockNow,
@@ -64,6 +67,160 @@ function Stat({ label, value, icon: Icon, tone }: StatProps) {
       <p className="mt-0.5 text-[14px] font-extrabold tracking-[-0.01em] text-slate-800 tabular-nums">
         {value}
       </p>
+    </div>
+  )
+}
+
+function cameraErrorMessage(caught: unknown): string {
+  const name = caught instanceof Error ? caught.name : ''
+  if (name === 'NotAllowedError' || name === 'SecurityError' || name === 'PermissionDeniedError')
+    return 'ไม่ได้รับอนุญาตให้ใช้กล้อง กรุณาเปิดสิทธิ์กล้องให้ LINE ในการตั้งค่ามือถือ แล้วกด "ลองใหม่"'
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError')
+    return 'ไม่พบกล้องบนอุปกรณ์นี้ กรุณาใช้มือถือที่เปิดหน้านี้ในแอป LINE'
+  if (name === 'NotReadableError' || name === 'TrackStartError')
+    return 'กล้องถูกใช้งานโดยแอปอื่น กรุณาปิดแอปนั้นแล้วกด "ลองใหม่"'
+  return 'เปิดกล้องไม่ได้ กรุณากด "ลองใหม่" หรือเปิดหน้านี้ในแอป LINE'
+}
+
+function QrScanner({ onScan, onClose }: { onScan: (text: string) => void; onClose: () => void }) {
+  const videoRef = useRef<HTMLVideoElement | null>(null)
+  const [cameraError, setCameraError] = useState<string | null>(null)
+  const [attempt, setAttempt] = useState(0)
+  const stopped = useRef(false)
+  const onScanRef = useRef(onScan)
+  const onCloseRef = useRef(onClose)
+  onScanRef.current = onScan
+  onCloseRef.current = onClose
+
+  useEffect(() => {
+    let stream: MediaStream | null = null
+    let frame = 0
+    let done = false
+    stopped.current = false
+    setCameraError(null)
+    const canvas = document.createElement('canvas')
+    const context = canvas.getContext('2d', { willReadFrequently: true })
+
+    const tick = () => {
+      if (done || stopped.current) return
+      const video = videoRef.current
+      if (video && video.readyState >= 2 && video.videoWidth > 0 && context) {
+        const scale = Math.min(1, 640 / video.videoWidth)
+        canvas.width = Math.round(video.videoWidth * scale)
+        canvas.height = Math.round(video.videoHeight * scale)
+        context.drawImage(video, 0, 0, canvas.width, canvas.height)
+        const image = context.getImageData(0, 0, canvas.width, canvas.height)
+        const result = jsQR(image.data, canvas.width, canvas.height, { inversionAttempts: 'dontInvert' })
+        if (result?.data) {
+          done = true
+          onScanRef.current(result.data.trim())
+          return
+        }
+      }
+      frame = window.requestAnimationFrame(tick)
+    }
+
+    const startCamera = async () => {
+      try {
+        if (!window.isSecureContext) {
+          setCameraError('ต้องเปิดหน้านี้ผ่าน https เท่านั้นจึงจะใช้กล้องได้')
+          return
+        }
+        if (!navigator.mediaDevices?.getUserMedia) {
+          setCameraError(
+            'เบราว์เซอร์นี้ไม่รองรับการสแกน QR ด้วยกล้อง กรุณาเปิดหน้านี้ในแอป LINE',
+          )
+          return
+        }
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' } },
+          audio: false,
+        })
+        if (stopped.current) {
+          stream.getTracks().forEach((track) => track.stop())
+          return
+        }
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream
+          await videoRef.current.play().catch(() => {})
+        }
+        frame = window.requestAnimationFrame(tick)
+      } catch (caught) {
+        if (!stopped.current) setCameraError(cameraErrorMessage(caught))
+      }
+    }
+
+    const start = async () => {
+      // In the LINE app, use LINE's own QR scanner. It works on iOS and
+      // Android even when the web view blocks camera access.
+      try {
+        const native = await scanQrWithLine()
+        if (stopped.current) return
+        if (native) {
+          done = true
+          onScanRef.current(native.trim())
+          return
+        }
+      } catch {
+        // User closed the LINE scanner: go back to the page.
+        if (!stopped.current) onCloseRef.current()
+        return
+      }
+      await startCamera()
+    }
+    void start()
+    return () => {
+      stopped.current = true
+      window.cancelAnimationFrame(frame)
+      stream?.getTracks().forEach((track) => track.stop())
+    }
+  }, [attempt])
+
+  return (
+    <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/80 p-4">
+      <div className="relative w-full max-w-sm overflow-hidden rounded-3xl bg-black">
+        <video
+          ref={videoRef}
+          playsInline
+          muted
+          className="aspect-square w-full object-cover"
+        />
+        <div className="pointer-events-none absolute inset-8 rounded-2xl border-2 border-white/80 shadow-[0_0_0_999px_rgba(0,0,0,0.35)]" />
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="ปิด"
+          className="absolute right-3 top-3 flex size-9 items-center justify-center rounded-full bg-black/60 text-white"
+        >
+          <X className="size-4" />
+        </button>
+      </div>
+      {cameraError ? (
+        <div className="mt-4 w-full max-w-sm rounded-2xl bg-rose-50 px-4 py-3 text-center">
+          <p className="flex items-start gap-2 text-left text-[12px] font-semibold text-rose-600">
+            <AlertCircle className="mt-0.5 size-4 shrink-0" />
+            {cameraError}
+          </p>
+          <button
+            type="button"
+            onClick={() => setAttempt((value) => value + 1)}
+            className="mt-3 inline-flex h-9 items-center justify-center rounded-xl bg-[#06C755] px-4 text-[12px] font-extrabold text-white"
+          >
+            ลองใหม่
+          </button>
+        </div>
+      ) : (
+        <p className="mt-4 text-center text-[12.5px] font-bold text-white">
+          ส่อง QR จากหน้าจอผู้จัดการให้อยู่ในกรอบ
+        </p>
+      )}
+      <button
+        type="button"
+        onClick={onClose}
+        className="mt-3 text-[12px] font-bold text-white/80 underline"
+      >
+        ยกเลิก
+      </button>
     </div>
   )
 }
@@ -132,6 +289,7 @@ export function App() {
   const [autoPrompt, setAutoPrompt] = useState<PunchKind | null>(null)
   const [autoSuccess, setAutoSuccess] = useState(false)
   const [loginBusy, setLoginBusy] = useState(false)
+  const [scannerOpen, setScannerOpen] = useState(false)
   const autoAttempted = useRef(false)
 
   useEffect(() => {
@@ -217,7 +375,7 @@ export function App() {
   }, [notice])
 
   const handlePunch = useCallback(
-    async (kind: PunchKind, file?: File, noCamera?: boolean) => {
+    async (kind: PunchKind, file?: File, noCamera?: boolean, qrToken?: string) => {
       if (!state?.user || busy.current) return
       busy.current = true
       setPending(kind)
@@ -240,7 +398,7 @@ export function App() {
             // Server decides whether GPS is required.
           }
         }
-        const next = await punch(token, kind, coords, file, noCamera)
+        const next = await punch(token, kind, coords, file, noCamera, qrToken)
         setState(next)
         setNotice(
           kind === 'in'
@@ -294,6 +452,10 @@ export function App() {
 
     const today = state.today
     if (!today?.inAt) {
+      if (state.qrRequired) {
+        setNotice('กรุณากดปุ่มสแกน QR เพื่อลงเวลาเข้างาน')
+        return
+      }
       void (async () => {
         await handlePunch('in', undefined, true)
         setAutoSuccess(true)
@@ -508,16 +670,25 @@ export function App() {
                   <>
                   <button
                     type="button"
-                    onClick={() => void handlePunch('in', undefined, true)}
+                    onClick={() => {
+                      if (state?.qrRequired) {
+                        setError(null)
+                        setScannerOpen(true)
+                        return
+                      }
+                      void handlePunch('in', undefined, true)
+                    }}
                     className="inline-flex h-14 w-full max-w-[330px] items-center justify-center gap-2.5 rounded-[20px] bg-gradient-to-r from-[#08D964] to-[#04A845] text-[14.5px] font-extrabold text-white shadow-[0_22px_44px_-20px_rgba(4,168,69,0.9)] transition active:scale-[0.985] disabled:opacity-60"
                     disabled={pending !== null}
                   >
                     {pending === 'in' ? (
                       <Loader2 className="size-5 animate-spin" />
+                    ) : state?.qrRequired ? (
+                      <QrCode className="size-5" />
                     ) : (
                       <LogIn className="size-5" />
                     )}
-                                        ลงเวลาเข้างาน
+                    {state?.qrRequired ? 'สแกน QR เพื่อลงเวลาเข้างาน' : 'ลงเวลาเข้างาน'}
                   </button>
                   </>
                 )}
@@ -734,6 +905,15 @@ export function App() {
           </div>
         )}
       </div>
+    {scannerOpen && (
+      <QrScanner
+        onClose={() => setScannerOpen(false)}
+        onScan={(text) => {
+          setScannerOpen(false)
+          void handlePunch('in', undefined, true, text)
+        }}
+      />
+    )}
     {autoSuccess && (
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
         <div className="w-full max-w-sm rounded-2xl bg-white p-6 text-center shadow-xl">

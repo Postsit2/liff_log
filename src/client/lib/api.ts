@@ -53,6 +53,7 @@ export async function punch(
   coords?: { lat: number; lon: number },
   file?: File,
   noCamera?: boolean,
+  qrToken?: string,
 ): Promise<AttendanceState> {
   if (file) {
     const formData = new FormData()
@@ -69,12 +70,13 @@ export async function punch(
     })
     return readJson<AttendanceState>(response)
   }
-  const body: { kind: PunchKind; lat?: number; lon?: number; noCamera?: boolean } = { kind }
+  const body: { kind: PunchKind; lat?: number; lon?: number; noCamera?: boolean; qrToken?: string } = { kind }
   if (coords) {
     body.lat = coords.lat
     body.lon = coords.lon
   }
   if (noCamera) body.noCamera = true
+  if (qrToken) body.qrToken = qrToken
   const response = await fetch(
     '/api/attendance',
     request(token, { method: 'POST', body: JSON.stringify(body) }),
@@ -179,6 +181,55 @@ export async function saveWorkStart(
   const response = await fetch(
     '/api/team/settings',
     request(token, { method: 'PUT', body: JSON.stringify({ workStart }) }),
+  )
+  await readJson<{ ok: boolean }>(response)
+}
+
+export async function createQrToken(
+  token: string | null,
+): Promise<{ token: string; expiresAt: number }> {
+  const response = await fetch(
+    '/api/team/qr-token',
+    request(token, { method: 'POST', body: JSON.stringify({}) }),
+  )
+  return readJson<{ token: string; expiresAt: number }>(response)
+}
+
+export async function getQrDisplayLink(
+  token: string | null,
+): Promise<{ url: string }> {
+  const response = await fetch(
+    '/api/team/qr-link',
+    request(token, { method: 'POST', body: JSON.stringify({}) }),
+  )
+  return readJson<{ url: string }>(response)
+}
+
+export async function resetQrDisplayLink(
+  token: string | null,
+): Promise<{ url: string }> {
+  const response = await fetch(
+    '/api/team/qr-link/reset',
+    request(token, { method: 'POST', body: JSON.stringify({}) }),
+  )
+  return readJson<{ url: string }>(response)
+}
+
+/** Public feed for the QR display page (/qr?key=...); no login needed. */
+export async function fetchQrForDisplay(
+  key: string,
+): Promise<{ token: string; expiresAt: number }> {
+  const response = await fetch(`/api/qr?key=${encodeURIComponent(key)}`)
+  return readJson<{ token: string; expiresAt: number }>(response)
+}
+
+export async function saveQrMode(
+  token: string | null,
+  qrMode: 'off' | 'on' | 'auto',
+): Promise<void> {
+  const response = await fetch(
+    '/api/team/settings',
+    request(token, { method: 'PUT', body: JSON.stringify({ qrMode }) }),
   )
   await readJson<{ ok: boolean }>(response)
 }

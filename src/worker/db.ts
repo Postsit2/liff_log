@@ -92,6 +92,13 @@ const schema = [
     decision_note TEXT
   )`,
   `CREATE INDEX IF NOT EXISTS leave_requests_status ON leave_requests(status, created_at)`,
+  `CREATE TABLE IF NOT EXISTS qr_codes (
+    token TEXT PRIMARY KEY,
+    created_by TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS qr_codes_expires ON qr_codes(expires_at)`,
 ]
 
 const ready = new WeakMap<D1Database, Promise<void>>()
