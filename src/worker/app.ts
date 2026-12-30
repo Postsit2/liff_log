@@ -635,6 +635,24 @@ export function createApp(authenticate: Authenticate = currentUser) {
   const app = new Hono<AppContext>()
 
   app.get('/api/health', (c) => c.json({ ok: true }))
+
+  app.get('/api/health/db', async (c) => {
+    if (!c.env.DB) return c.json({ ok: false, error: 'DB not configured' }, 503)
+    const start = Date.now()
+    try {
+      await c.env.DB.prepare('SELECT 1').first()
+      return c.json({ ok: true, latencyMs: Date.now() - start })
+    } catch (error) {
+      return c.json(
+        {
+          ok: false,
+          latencyMs: Date.now() - start,
+          error: error instanceof Error ? error.message : String(error),
+        },
+        503,
+      )
+    }
+  })
   app.get('/api/debug', async (c) => {
     let workStart: string | null = null
     if (c.env.DB) {
