@@ -1094,7 +1094,7 @@ export function App() {
             </p>
           </div>
           <p className="mt-2 text-center text-[11px] font-semibold text-slate-500">
-            ต้องกดรับทราบก่อนจึงจะสแกน QR ลงเวลาเข้างานได้
+กรุณากดรับทราบประกาศก่อนดำเนินการต่อ
           </p>
           <button
             type="button"
