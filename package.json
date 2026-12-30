@@ -10,7 +10,8 @@
     "test": "bun test",
     "smoke": "node scripts/smoke.mjs",
     "smoke:prod": "node scripts/smoke.mjs https://checkin-line-rpd8a9.freebuff.site",
-    "smoke:preview": "node scripts/smoke.mjs https://checkin-line-rpd8a9-preview.freebuff.site"
+    "smoke:preview": "node scripts/smoke.mjs https://checkin-line-rpd8a9-preview.freebuff.site",
+    "rollback": "node scripts/rollback.mjs"
   },
   "dependencies": {
     "@freebuff/auth": "0.1.0",

@@ -108,11 +108,41 @@ bun test
 ตรวจหลัง deploy:
 
 ```sh
-curl https://checkin-line-rpd8a9.freebuff.site/api/health
-# ต้องได้ {"ok":true}
+bun run smoke:prod
 ```
 
-### 2.6 Deploy ทางเลือก: Cloudflare Workers ด้วย Wrangler
+หรือเช็กด้วยมือ:
+
+```sh
+curl https://checkin-line-rpd8a9.freebuff.site/api/health
+# ต้องได้ {"ok":true,"version":"..."}
+```
+
+### 2.6 ย้อนเวอร์ชัน (Rollback)
+
+Sites ยังไม่มีคำสั่ง rollback อัตโนมัติ ให้ใช้สคริปต์นี้:
+
+```sh
+bun run rollback
+```
+
+สคริปต์จะ:
+1. ตรวจว่า working tree สะอาด
+2. ใช้ `git revert --no-edit HEAD` เพื่อย้อน commit ล่าสุด (ไม่ลบประวัติ)
+3. รัน `bun run typecheck` และ `bun run build`
+
+จากนั้นทำต่อด้วยมือ:
+
+```sh
+git push origin main
+bun run smoke:prod   # หลัง deploy
+```
+
+ขั้นตอน deploy: เปิด Sites panel → เลือก environment `production` → deploy ด้วย `deploy.json`
+
+ถ้าต้องการย้อน commit อื่น: `bun run rollback -- <commit>`
+
+### 2.7 Deploy ทางเลือก: Cloudflare Workers ด้วย Wrangler
 
 ```sh
 bun x wrangler login
