@@ -287,8 +287,16 @@ export function App() {
   const [insideGeofence, setInsideGeofence] = useState<boolean | null>(null)
   const [newEmployeeCount, setNewEmployeeCount] = useState(0)
 
+  const locationsKey = useMemo(
+    () => JSON.stringify(state?.locations ?? []),
+    [state?.locations],
+  )
+  const locationsRef = useRef(state?.locations ?? [])
   useEffect(() => {
-    const locations = state?.locations
+    locationsRef.current = state?.locations ?? []
+  }, [locationsKey, state?.locations])
+  useEffect(() => {
+    const locations = locationsRef.current
     if (!locations || locations.length === 0) {
       setInsideGeofence(null)
       return
@@ -299,8 +307,13 @@ export function App() {
     }
     const watchId = navigator.geolocation.watchPosition(
       (pos) => {
+        const allowed = locationsRef.current
+        if (!allowed || allowed.length === 0) {
+          setInsideGeofence(null)
+          return
+        }
         const { latitude, longitude } = pos.coords
-        const ok = locations.some((loc) => {
+        const ok = allowed.some((loc) => {
           const R = 6371000
           const toRad = Math.PI / 180
           const dLat = (loc.lat - latitude) * toRad
@@ -319,7 +332,7 @@ export function App() {
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 },
     )
     return () => navigator.geolocation.clearWatch(watchId)
-  }, [state?.locations])
+  }, [locationsKey])
 
   useEffect(() => {
     if (!session?.canManage) return
