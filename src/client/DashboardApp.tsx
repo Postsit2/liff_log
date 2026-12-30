@@ -684,8 +684,15 @@ export function DashboardApp() {
   const [officeLon, setOfficeLon] = useState('')
   const [officeRadius, setOfficeRadius] = useState('100')
   const [savingOffice, setSavingOffice] = useState(false)
-  const [branchesText, setBranchesText] = useState('[]')
+  const [branches, setBranches] = useState<
+    { id?: string; name: string; lat: number; lon: number; radius: number }[]
+  >([])
   const [savingBranches, setSavingBranches] = useState(false)
+  const [branchName, setBranchName] = useState('')
+  const [branchLat, setBranchLat] = useState('')
+  const [branchLon, setBranchLon] = useState('')
+  const [branchRadius, setBranchRadius] = useState('100')
+  const [editingBranchId, setEditingBranchId] = useState<string | null>(null)
   const [managerIds, setManagerIds] = useState<string[]>([])
   const [managerEnvCount, setManagerEnvCount] = useState(0)
   const [managerIdInput, setManagerIdInput] = useState('')
@@ -770,7 +777,7 @@ export function DashboardApp() {
       setOfficeLon(next.office.lon === null ? '' : String(next.office.lon))
       setOfficeRadius(next.office.radius === null ? '100' : String(next.office.radius))
       try {
-        setBranchesText(JSON.stringify(await getBranches(token), null, 2))
+        setBranches(await getBranches(token))
       } catch {
         // ignore
       }
@@ -1190,39 +1197,155 @@ export function DashboardApp() {
             </section>
 
             <section className="mt-4 rounded-[24px] border border-white bg-white/85 p-3.5 shadow-[0_20px_50px_-44px_rgba(15,23,42,0.4)] backdrop-blur-xl">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-[12.5px] font-extrabold text-slate-700">สาขา (JSON)</h2>
-                <button
-                  type="button"
-                  disabled={savingBranches}
-                  onClick={async () => {
-                    try {
-                      const parsed = JSON.parse(branchesText)
-                      if (!Array.isArray(parsed)) throw new Error('invalid')
+              <h2 className="text-[12.5px] font-extrabold text-slate-700">สาขา</h2>
+              <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-5">
+                <input
+                  type="text"
+                  value={branchName}
+                  onChange={(event) => setBranchName(event.target.value)}
+                  placeholder="ชื่อสาขา"
+                  className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-[12.5px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
+                />
+                <input
+                  type="text"
+                  value={branchLat}
+                  onChange={(event) => setBranchLat(event.target.value)}
+                  placeholder="lat"
+                  className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-[12.5px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
+                />
+                <input
+                  type="text"
+                  value={branchLon}
+                  onChange={(event) => setBranchLon(event.target.value)}
+                  placeholder="lon"
+                  className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-[12.5px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
+                />
+                <input
+                  type="number"
+                  value={branchRadius}
+                  onChange={(event) => setBranchRadius(event.target.value)}
+                  placeholder="รัศมี"
+                  className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-[12.5px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
+                />
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!navigator.geolocation) {
+                        setError('อุปกรณ์นี้ไม่รองรับ GPS')
+                        return
+                      }
+                      navigator.geolocation.getCurrentPosition(
+                        (pos) => {
+                          setBranchLat(String(pos.coords.latitude))
+                          setBranchLon(String(pos.coords.longitude))
+                        },
+                        () => setError('ไม่สามารถดึงพิกัดได้'),
+                        { enableHighAccuracy: true, timeout: 10000 },
+                      )
+                    }}
+                    className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-[11px] font-bold text-slate-600 transition hover:bg-slate-100"
+                  >
+                    GPS
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingBranches}
+                    onClick={async () => {
+                      const lat = Number(branchLat)
+                      const lon = Number(branchLon)
+                      const radius = Number(branchRadius)
+                      if (!branchName.trim() || !Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(radius)) {
+                        setError('ข้อมูลสาขาไม่ถูกต้อง')
+                        return
+                      }
                       setSavingBranches(true)
-                      await saveBranches(token, parsed)
                       setError(null)
-                      await load()
-                    } catch (caught) {
-                      setError(messageOf(caught))
-                    } finally {
-                      setSavingBranches(false)
-                    }
-                  }}
-                  className="rounded-xl bg-[#06C755] px-3 py-1.5 text-[11px] font-bold text-white disabled:opacity-60"
-                >
-                  {savingBranches ? 'กำลังบันทึก…' : 'บันทึกสาขา'}
-                </button>
+                      try {
+                        const next = editingBranchId
+                          ? branches.map((item) =>
+                              item.id === editingBranchId
+                                ? { ...item, name: branchName.trim(), lat, lon, radius }
+                                : item,
+                            )
+                          : [
+                              ...branches,
+                              { name: branchName.trim(), lat, lon, radius },
+                            ]
+                        await saveBranches(token, next)
+                        setBranches(next)
+                        setBranchName('')
+                        setBranchLat('')
+                        setBranchLon('')
+                        setBranchRadius('100')
+                        setEditingBranchId(null)
+                        await load()
+                      } catch (caught) {
+                        setError(messageOf(caught))
+                      } finally {
+                        setSavingBranches(false)
+                      }
+                    }}
+                    className="h-10 flex-1 rounded-xl bg-[#06C755] px-3 text-[11px] font-bold text-white transition hover:bg-[#05b34c] disabled:opacity-60"
+                  >
+                    {savingBranches ? 'กำลังบันทึก…' : editingBranchId ? 'บันทึกแก้ไข' : 'เพิ่มสาขา'}
+                  </button>
+                </div>
               </div>
-              <textarea
-                value={branchesText}
-                onChange={(event) => setBranchesText(event.target.value)}
-                rows={6}
-                className="mt-3 w-full rounded-xl border border-slate-200 bg-white p-2 font-mono text-[11px] text-slate-700 outline-none focus:border-[#06C755]"
-              />
-              <p className="mt-1 text-[10.5px] text-slate-400">
-                {'รูปแบบ: [{"name":"สาขา A","lat":13.7,"lon":100.5,"radius":100}]'}
-              </p>
+              {branches.length > 0 && (
+                <ul className="mt-3 space-y-2">
+                  {branches.map((branch) => (
+                    <li
+                      key={branch.id ?? branch.name}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50 px-3 py-2"
+                    >
+                      <div className="text-[11.5px] text-slate-600">
+                        <span className="font-bold text-slate-800">{branch.name}</span>
+                        <span className="ml-2 tabular-nums">
+                          {branch.lat.toFixed(5)}, {branch.lon.toFixed(5)} · {branch.radius} ม.
+                        </span>
+                      </div>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingBranchId(branch.id ?? null)
+                            setBranchName(branch.name)
+                            setBranchLat(String(branch.lat))
+                            setBranchLon(String(branch.lon))
+                            setBranchRadius(String(branch.radius))
+                          }}
+                          className="rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-bold text-slate-600 transition hover:bg-slate-100"
+                        >
+                          แก้ไข
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingBranches}
+                          onClick={async () => {
+                            if (!window.confirm(`ลบสาขา ${branch.name}?`)) return
+                            setSavingBranches(true)
+                            setError(null)
+                            try {
+                              const next = branches.filter((item) => item.id !== branch.id)
+                              await saveBranches(token, next)
+                              setBranches(next)
+                              await load()
+                            } catch (caught) {
+                              setError(messageOf(caught))
+                            } finally {
+                              setSavingBranches(false)
+                            }
+                          }}
+                          className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-600 transition hover:bg-rose-100 disabled:opacity-60"
+                        >
+                          ลบ
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </section>
 
             <section className="mt-4 rounded-[24px] border border-white bg-white/85 p-3.5 shadow-[0_20px_50px_-44px_rgba(15,23,42,0.4)] backdrop-blur-xl">
