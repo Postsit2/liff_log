@@ -126,7 +126,6 @@ const schema = [
     owner_sub TEXT NOT NULL,
     announcement_id TEXT NOT NULL,
     day TEXT NOT NULL,
-    version INTEGER NOT NULL DEFAULT 0,
     acked_at INTEGER NOT NULL,
     PRIMARY KEY (owner_sub, announcement_id, day)
   )`,
@@ -176,11 +175,6 @@ export function ensureSchema(db: D1Database): Promise<void> {
         }
         try {
           await db.prepare('ALTER TABLE attendance ADD COLUMN photo_key TEXT').run()
-        } catch {
-          // Column already exists; ignore.
-        }
-        try {
-          await db.prepare('ALTER TABLE qr_announcement_acks ADD COLUMN version INTEGER NOT NULL DEFAULT 0').run()
         } catch {
           // Column already exists; ignore.
         }
