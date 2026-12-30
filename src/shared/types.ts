@@ -45,6 +45,8 @@ export type AttendanceState = {
   days: DaySummary[]
   /** True when check-in now needs a QR scan from a manager. */
   qrRequired?: boolean
+  /** Allowed check-in locations (office/branches). */
+  locations?: { lat: number; lon: number; radius: number }[]
   /** QR check-in mode setting: off, on, or auto (skip QR before 06:00). */
   qrMode?: QrMode
   /** Announcements shown on the check-in page; requireAck ones need a tap first. */

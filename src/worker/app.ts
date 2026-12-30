@@ -762,12 +762,31 @@ export function createApp(authenticate: Authenticate = currentUser) {
     const qr = await readQrSettings(db)
     const announcements = await readAnnouncements(db)
     const acked = await ackedAnnouncementIds(db, user.id)
+    const branchRows = await db
+      .prepare('SELECT lat, lon, radius FROM branches')
+      .all<{ lat: number; lon: number; radius: number }>()
+    let locations = branchRows.results.map((row) => ({
+      lat: row.lat,
+      lon: row.lon,
+      radius: row.radius,
+    }))
+    if (!locations.length) {
+      const lat = await getSetting(db, 'office_lat')
+      const lon = await getSetting(db, 'office_lon')
+      const radius = await getSetting(db, 'office_radius')
+      if (lat && lon && radius) {
+        locations = [
+          { lat: Number(lat), lon: Number(lon), radius: Number(radius) },
+        ]
+      }
+    }
     return {
       user,
       mode: identityMode(c.req.raw, c.env),
       shift: (employee?.shift as ShiftKey | null) ?? null,
       today,
       days,
+      locations,
       qrRequired: qrRequiredFor(qr, 'in', Date.now()),
       qrMode: qr.mode,
       announcements: announcements.map((item) => ({

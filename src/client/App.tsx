@@ -284,7 +284,46 @@ export function App() {
   const [profile, setProfile] = useState<LiffProfile | null>(null)
   const [session, setSession] = useState<Session | null>(null)
   const [state, setState] = useState<AttendanceState | null>(null)
+  const [insideGeofence, setInsideGeofence] = useState<boolean | null>(null)
   const [newEmployeeCount, setNewEmployeeCount] = useState(0)
+
+  useEffect(() => {
+    const locations = state?.locations
+    if (!locations || locations.length === 0) {
+      setInsideGeofence(null)
+      return
+    }
+    if (!navigator.geolocation) {
+      setInsideGeofence(null)
+      return
+    }
+    const check = () => {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const { latitude, longitude } = pos.coords
+          const ok = locations.some((loc) => {
+            const R = 6371000
+            const toRad = Math.PI / 180
+            const dLat = (loc.lat - latitude) * toRad
+            const dLon = (loc.lon - longitude) * toRad
+            const a =
+              Math.sin(dLat / 2) ** 2 +
+              Math.cos(latitude * toRad) *
+                Math.cos(loc.lat * toRad) *
+                Math.sin(dLon / 2) ** 2
+            const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
+            return R * c <= loc.radius
+          })
+          setInsideGeofence(ok)
+        },
+        () => setInsideGeofence(null),
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 },
+      )
+    }
+    check()
+    const timer = window.setInterval(check, 30000)
+    return () => window.clearInterval(timer)
+  }, [state?.locations])
 
   useEffect(() => {
     if (!session?.canManage) return
@@ -798,7 +837,8 @@ export function App() {
                       void handlePunch('in', undefined, true)
                     }}
                     className="inline-flex h-14 w-full max-w-[330px] items-center justify-center gap-2.5 rounded-[20px] bg-gradient-to-r from-[#08D964] to-[#04A845] text-[14.5px] font-extrabold text-white shadow-[0_22px_44px_-20px_rgba(4,168,69,0.9)] transition active:scale-[0.985] disabled:opacity-60"
-                    disabled={pending !== null}
+                    disabled={pending !== null || insideGeofence === false}
+                    title={insideGeofence === false ? 'อยู่นอกพื้นที่อนุญาต' : undefined}
                   >
                     {pending === 'in' ? (
                       <Loader2 className="size-5 animate-spin" />
