@@ -1626,10 +1626,10 @@ export function ManagerApp() {
           <section className="mt-6 rounded-[26px] border border-white bg-white/90 px-6 py-10 text-center shadow-[0_26px_60px_-48px_rgba(15,23,42,0.4)]">
             <AlertCircle className="mx-auto size-7 text-amber-400" />
             <p className="mt-3 text-[14px] font-extrabold text-slate-800">
-              หน้านี้สำหรับหัวหน้าทีมเท่านั้น
+              หน้านี้สำหรับผู้จัดการและผู้ดูเท่านั้น
             </p>
             <p className="mx-auto mt-1.5 max-w-[380px] text-[12px] leading-[1.8] text-slate-500">
-              ให้ผู้ดูแลระบบเพิ่ม LINE user id ของคุณในเมนู "ผู้จัดการ (LINE ID)" ในหน้า /dashboard ก่อน
+              ให้ผู้ดูแลระบบเพิ่ม LINE user id ของคุณในหัวข้อ "สิทธิ์ผู้ใช้งาน (LINE ID)" ที่หน้า /manager เป็น "ผู้จัดการ" หรือ "ผู้ดู" ก่อน (เพิ่ม/ลบรายชื่อผู้ดูแลแดชบอร์ดก็ทำได้ที่นี่เช่นกัน)
             </p>
             <p className="mx-auto mt-3 w-fit max-w-full rounded-xl bg-slate-50 px-3 py-2 text-[11px] font-semibold text-slate-500">
               <span className="text-slate-400">LINE user id: </span>
