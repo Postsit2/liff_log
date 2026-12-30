@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { APP_VERSION } from '../shared/version'
 import {
   AlertCircle,
   ArrowLeft,
@@ -1254,6 +1255,7 @@ export function ManagerApp() {
               {isDashboard
                 ? 'ตั้งค่าระบบ วันหยุด กะ และพิกัดออฟฟิศ'
                 : 'สถานะการเข้างานรายวัน และชั่วโมงรวมทั้งเดือน'}
+              <span className="ml-1 text-slate-300">· v{APP_VERSION}</span>
             </p>
           </div>
           {report?.mode === 'preview' && (

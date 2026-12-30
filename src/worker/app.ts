@@ -40,6 +40,7 @@ import {
   type EmployeeRow,
 } from './db'
 import { isWanPhra } from './thaiLunar'
+import { APP_VERSION } from '../shared/version'
 
 type AppContext = {
   Bindings: Env
@@ -634,7 +635,7 @@ const buildTeamReport = async (
 export function createApp(authenticate: Authenticate = currentUser) {
   const app = new Hono<AppContext>()
 
-  app.get('/api/health', (c) => c.json({ ok: true }))
+  app.get('/api/health', (c) => c.json({ ok: true, version: APP_VERSION }))
 
   app.get('/api/health/db', async (c) => {
     if (!c.env.DB) return c.json({ ok: false, error: 'DB not configured' }, 503)
@@ -2056,6 +2057,12 @@ export function createApp(authenticate: Authenticate = currentUser) {
       userId: c.get('user')?.id ?? null,
       error: err,
     })
+    await notifyErrorAlert(
+      c.env,
+      'app.unhandled',
+      c.req.path,
+      err instanceof Error ? err.message : String(err),
+    )
     return Response.json(
       { error: 'เกิดข้อผิดพลาดในระบบ กรุณาลองอีกครั้ง' },
       { status: 500, headers: { 'Cache-Control': 'private, no-store' } },
@@ -2063,6 +2070,47 @@ export function createApp(authenticate: Authenticate = currentUser) {
   },
   )
   return app
+}
+
+let lastErrorAlertAt = 0
+
+/** Sends a LINE alert to managers for a new system error, at most once per minute. */
+export async function notifyErrorAlert(
+  env: Env,
+  event: string,
+  path: string | null,
+  message: string,
+): Promise<void> {
+  const token = env.LINE_CHANNEL_ACCESS_TOKEN
+  if (!token) return
+  const now = Date.now()
+  if (now - lastErrorAlertAt < 60_000) return
+  if (env.DB) {
+    try {
+      const last = await getSetting(env.DB, 'error_alert_at')
+      if (last && now - Number(last) < 60_000) return
+      await setSetting(env.DB, 'error_alert_at', String(now))
+    } catch {
+      // Alert even when D1 is unavailable.
+    }
+  }
+  lastErrorAlertAt = now
+  const recipients = Array.from(new Set([...managerIds(env), ...(await readStoredManagerIds(env.DB))]))
+  if (recipients.length === 0) return
+  const text = `แจ้งเตือนข้อผิดพลาดในระบบ\n${event}${path ? ` ${path}` : ''}\n${message.slice(0, 300)}`
+  await Promise.all(
+    recipients.map(async (to) => {
+      try {
+        await fetch('https://api.line.me/v2/bot/message/push', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ to, messages: [{ type: 'text', text }] }),
+        })
+      } catch {
+        // Ignore individual delivery failures.
+      }
+    }),
+  )
 }
 
 export async function runDailyNotify(env: Env): Promise<void> {

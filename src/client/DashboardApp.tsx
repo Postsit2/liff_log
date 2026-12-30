@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { APP_VERSION } from '../shared/version'
 import {
   AlertCircle,
   ArrowLeft,
@@ -1014,6 +1015,7 @@ export function DashboardApp() {
             </h1>
             <p className="mt-1 text-[12px] font-medium text-slate-500">
               ตั้งค่าระบบ วันหยุด กะ และพิกัดออฟฟิศ
+              <span className="ml-1 text-slate-300">· v{APP_VERSION}</span>
             </p>
           </div>
           {report?.mode === 'preview' && (

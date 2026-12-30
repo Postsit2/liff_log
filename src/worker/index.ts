@@ -1,4 +1,4 @@
-import { createApp, runDailyNotify, runDailyBackup } from './app'
+import { createApp, notifyErrorAlert, runDailyNotify, runDailyBackup } from './app'
 import { recordError } from './db'
 import type { Env } from './auth'
 
@@ -31,6 +31,12 @@ export default {
         method: request.method,
         error,
       })
+      await notifyErrorAlert(
+        env,
+        'worker.fetch.unhandled',
+        new URL(request.url).pathname,
+        error instanceof Error ? error.message : String(error),
+      )
       return Response.json(
         { error: 'ระบบไม่พร้อมใช้งาน กรุณาลองอีกครั้ง' },
         { status: 503, headers: { 'Cache-Control': 'private, no-store' } },

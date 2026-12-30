@@ -21,6 +21,7 @@ import type {
 } from '../shared/types'
 import { connectLiff, scanQrWithLine, type LiffProfile } from './lib/liff'
 import { ackAnnouncements, getAttendance, getNewEmployeeCount, getOwnLeaveRequests, getSession, punch, requestLeave } from './lib/api'
+import { APP_VERSION } from '../shared/version'
 import {
   clockNow,
   clockTime,
@@ -1068,6 +1069,7 @@ export function App() {
 
             <p className="pb-2 text-center text-[10.5px] font-medium leading-relaxed text-slate-400">
               เวลาทั้งหมดคิดตามเขตเวลา Asia/Bangkok · บันทึกในระบบขององค์กร
+              <span className="mt-0.5 block text-slate-300">เวอร์ชัน {APP_VERSION}</span>
             </p>
           </div>
         )}
