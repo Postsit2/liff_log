@@ -618,9 +618,8 @@ export function App() {
   const today = state?.today ?? null
   const isWorking = Boolean(today?.openSince)
   const announcements = state?.announcements ?? []
-  const pendingAck = isWorking
-    ? null
-    : (announcements.find((item) => item.requireAck && !item.acked) ?? null)
+  const pendingAck =
+    announcements.find((item) => item.requireAck && !item.acked) ?? null
   const notices = announcements.filter((item) => !item.requireAck)
   const [ackBusy, setAckBusy] = useState(false)
   const elapsedMinutes =
