@@ -44,13 +44,26 @@ const checks = [
   },
 ]
 
+async function runCheck(check) {
+  let lastError
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const response = await fetch(`${base}${check.path}`, {
+        headers: { 'Cache-Control': 'no-cache' },
+      })
+      return await check.validate(response)
+    } catch (error) {
+      lastError = error
+      if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 2000))
+    }
+  }
+  throw lastError
+}
+
 let failed = 0
 for (const check of checks) {
   try {
-    const response = await fetch(`${base}${check.path}`, {
-      headers: { 'Cache-Control': 'no-cache' },
-    })
-    const detail = await check.validate(response)
+    const detail = await runCheck(check)
     console.log(`ok   ${check.name} (${detail})`)
   } catch (error) {
     failed += 1
