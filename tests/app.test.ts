@@ -661,7 +661,9 @@ test('QR check-in needs a fresh manager QR; auto mode skips it before 06:00 only
   const withNote = (await (await call(`/api/qr?key=${resetBody.key}`)).json()) as {
     announcements?: { id: string; text: string; requireAck: boolean }[]
   }
-  expect(withNote.announcements).toEqual([
+  expect(
+    withNote.announcements?.map(({ id, text, requireAck }) => ({ id, text, requireAck })),
+  ).toEqual([
     { id: 'a1', text: 'วันนี้ประชุม 10:00 น.', requireAck: false },
     { id: 'a2', text: 'ตรวจเครื่องแบบก่อนเข้างาน', requireAck: true },
   ])
@@ -706,6 +708,31 @@ test('QR check-in needs a fresh manager QR; auto mode skips it before 06:00 only
     ['a2', true],
   ])
   expect((await asUser('qrnoteuser', notePunch)).status).toBe(201)
+
+  // Editing an important notice makes employees acknowledge it again.
+  expect(
+    (
+      await asBoss('/api/team/settings', 'PUT', {
+        qrAnnouncements: [
+          { id: 'a1', text: 'วันนี้ประชุม 10:00 น.', requireAck: false },
+          { id: 'a2', text: 'ตรวจเครื่องแบบก่อนเข้างาน (แก้ไข)', requireAck: true },
+        ],
+      })
+    ).status,
+  ).toBe(200)
+  const editedState = (await (await asUser('qrnoteuser')).json()) as {
+    announcements?: { id: string; requireAck: boolean; acked: boolean }[]
+  }
+  expect(editedState.announcements?.find((item) => item.id === 'a2')?.acked).toBe(false)
+  const editedToken = (await (
+    await asBoss('/api/team/qr-token', 'POST', {})
+  ).json()) as { token: string }
+  const editedPunch = { ...notePunch, qrToken: editedToken.token }
+  expect((await asUser('qrnoteuser2', editedPunch)).status).toBe(400)
+  const reAck = await call('/api/announcements/ack', 'qrnoteuser2', 'POST', { ids: ['a2'] })
+  expect(reAck.status).toBe(200)
+  expect((await asUser('qrnoteuser2', editedPunch)).status).toBe(201)
+
   expect(
     (await asBoss('/api/team/settings', 'PUT', { qrAnnouncements: [] })).status,
   ).toBe(200)

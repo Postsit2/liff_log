@@ -58,7 +58,7 @@ const QR_ANNOUNCEMENT_KEY = 'qr_announcement'
 const QR_ANNOUNCEMENT_MAX = 500
 const QR_ANNOUNCEMENT_MAX_ITEMS = 10
 
-type Announcement = { id: string; text: string; requireAck: boolean }
+type Announcement = { id: string; text: string; requireAck: boolean; updatedAt: number }
 
 /** Reads the announcement list; falls back to the old single-text setting. */
 function parseAnnouncements(raw: string | null, legacy: string | null): Announcement[] {
@@ -72,7 +72,14 @@ function parseAnnouncements(raw: string | null, legacy: string | null): Announce
           if (typeof record.id !== 'string' || typeof record.text !== 'string') return []
           const text = record.text.trim()
           if (!text) return []
-          return [{ id: record.id, text, requireAck: record.requireAck === true }]
+          return [
+            {
+              id: record.id,
+              text,
+              requireAck: record.requireAck === true,
+              updatedAt: typeof record.updatedAt === 'number' ? record.updatedAt : 0,
+            },
+          ]
         })
       }
     } catch {
@@ -80,7 +87,7 @@ function parseAnnouncements(raw: string | null, legacy: string | null): Announce
     }
   }
   const text = legacy?.trim()
-  return text ? [{ id: 'legacy', text, requireAck: false }] : []
+  return text ? [{ id: 'legacy', text, requireAck: false, updatedAt: 0 }] : []
 }
 
 async function readAnnouncements(db: D1Database): Promise<Announcement[]> {
@@ -91,12 +98,19 @@ async function readAnnouncements(db: D1Database): Promise<Announcement[]> {
   return parseAnnouncements(raw, legacy)
 }
 
-async function ackedAnnouncementIds(db: D1Database, userId: string): Promise<Set<string>> {
+async function ackedAnnouncementIds(
+  db: D1Database,
+  userId: string,
+): Promise<Map<string, number>> {
   const result = await db
-    .prepare('SELECT announcement_id FROM qr_announcement_acks WHERE owner_sub = ? AND day = ?')
+    .prepare(
+      'SELECT announcement_id, version FROM qr_announcement_acks WHERE owner_sub = ? AND day = ?',
+    )
     .bind(userId, dayKeyOf(Date.now()))
-    .all<{ announcement_id: string }>()
-  return new Set(result.results.map((row) => row.announcement_id))
+    .all<{ announcement_id: string; version: number }>()
+  const map = new Map<string, number>()
+  for (const row of result.results) map.set(row.announcement_id, row.version ?? 0)
+  return map
 }
 const QR_TOKEN_TTL_MS = 60_000
 const AUTO_QR_FREE_BEFORE_MINUTES = 6 * 60
@@ -737,7 +751,10 @@ export function createApp(authenticate: Authenticate = currentUser) {
       days,
       qrRequired: qrRequiredFor(qr, 'in', Date.now()),
       qrMode: qr.mode,
-      announcements: announcements.map((item) => ({ ...item, acked: acked.has(item.id) })),
+      announcements: announcements.map((item) => ({
+        ...item,
+        acked: (acked.get(item.id) ?? -1) >= item.updatedAt,
+      })),
     }
   }
 
@@ -866,7 +883,11 @@ export function createApp(authenticate: Authenticate = currentUser) {
       const required = (await readAnnouncements(db)).filter((item) => item.requireAck)
       if (required.length) {
         const acked = await ackedAnnouncementIds(db, user.id)
-        if (required.some((item) => !acked.has(item.id)))
+        if (
+          required.some(
+            (item) => (acked.get(item.id) ?? -1) < item.updatedAt,
+          )
+        )
           return c.json({ error: 'กรุณากดรับทราบประกาศก่อนลงเวลาเข้างาน' }, 400)
       }
     }
@@ -1319,6 +1340,8 @@ export function createApp(authenticate: Authenticate = currentUser) {
         return c.json({ error: 'ข้อมูลประกาศไม่ถูกต้อง' }, 400)
       if (record.qrAnnouncements.length > QR_ANNOUNCEMENT_MAX_ITEMS)
         return c.json({ error: `เพิ่มประกาศได้ไม่เกิน ${QR_ANNOUNCEMENT_MAX_ITEMS} รายการ` }, 400)
+      const stored = await readAnnouncements(db)
+      const storedById = new Map(stored.map((item) => [item.id, item]))
       const items: Announcement[] = []
       const seen = new Set<string>()
       for (const entry of record.qrAnnouncements) {
@@ -1335,7 +1358,15 @@ export function createApp(authenticate: Authenticate = currentUser) {
         let id = typeof item.id === 'string' && item.id ? item.id.slice(0, 64) : crypto.randomUUID()
         if (seen.has(id)) id = crypto.randomUUID()
         seen.add(id)
-        items.push({ id, text, requireAck: item.requireAck })
+        const previous = storedById.get(id)
+        const changed =
+          !previous || previous.text !== text || previous.requireAck !== item.requireAck
+        items.push({
+          id,
+          text,
+          requireAck: item.requireAck,
+          updatedAt: changed ? Date.now() : previous.updatedAt,
+        })
       }
       await setSetting(db, QR_ANNOUNCEMENTS_KEY, JSON.stringify(items))
       await insertAudit(
@@ -1401,24 +1432,28 @@ export function createApp(authenticate: Authenticate = currentUser) {
     if (!Array.isArray(ids)) return c.json({ error: 'ข้อมูลไม่ถูกต้อง' }, 400)
     const db = c.get('db')
     const user = c.get('user')
-    const required = new Set(
-      (await readAnnouncements(db)).filter((item) => item.requireAck).map((item) => item.id),
+    const announcements = await readAnnouncements(db)
+    const required = new Map(
+      announcements.filter((item) => item.requireAck).map((item) => [item.id, item.updatedAt]),
     )
     const day = dayKeyOf(Date.now())
     for (const id of ids) {
       if (typeof id !== 'string' || !required.has(id)) continue
+      const version = required.get(id) ?? 0
       await db
         .prepare(
-          `INSERT INTO qr_announcement_acks (owner_sub, announcement_id, day, acked_at) VALUES (?, ?, ?, ?)
-           ON CONFLICT(owner_sub, announcement_id, day) DO UPDATE SET acked_at = excluded.acked_at`,
+          `INSERT INTO qr_announcement_acks (owner_sub, announcement_id, day, version, acked_at) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(owner_sub, announcement_id, day) DO UPDATE SET version = excluded.version, acked_at = excluded.acked_at`,
         )
-        .bind(user.id, id, day, Date.now())
+        .bind(user.id, id, day, version, Date.now())
         .run()
     }
-    const announcements = await readAnnouncements(db)
     const acked = await ackedAnnouncementIds(db, user.id)
     return c.json({
-      announcements: announcements.map((item) => ({ ...item, acked: acked.has(item.id) })),
+      announcements: announcements.map((item) => ({
+        ...item,
+        acked: (acked.get(item.id) ?? -1) >= item.updatedAt,
+      })),
     })
   })
 

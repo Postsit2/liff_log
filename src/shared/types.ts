@@ -51,7 +51,7 @@ export type AttendanceState = {
   announcements?: QrAnnouncementView[]
 }
 
-export type QrAnnouncement = { id: string; text: string; requireAck: boolean }
+export type QrAnnouncement = { id: string; text: string; requireAck: boolean; updatedAt: number }
 export type QrAnnouncementView = QrAnnouncement & { acked: boolean }
 
 export type QrMode = 'off' | 'on' | 'auto'
