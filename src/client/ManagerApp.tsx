@@ -63,6 +63,7 @@ import {
   getTelegramSettings,
   saveTelegramSettings,
   testTelegramSettings,
+  connectTelegramWebhook,
   type TelegramSettings,
 } from './lib/api'
 import {
@@ -1175,6 +1176,8 @@ export function ManagerApp() {
   const [telegramHasToken, setTelegramHasToken] = useState(false)
   const [savingTelegram, setSavingTelegram] = useState(false)
   const [telegramMessage, setTelegramMessage] = useState<string | null>(null)
+  const [webhookMessage, setWebhookMessage] = useState<string | null>(null)
+  const [connectingWebhook, setConnectingWebhook] = useState(false)
   const [viewerIds, setViewerIds] = useState<string[]>([])
   const [dashboardIds, setDashboardIds] = useState<string[]>([])
   const [managerEnvCount, setManagerEnvCount] = useState(0)
@@ -1529,6 +1532,20 @@ export function ManagerApp() {
       setTelegramMessage('ส่งข้อความทดสอบไปยัง Telegram แล้ว')
     } catch (caught) {
       setError(messageOf(caught))
+    }
+  }, [token])
+
+  const connectWebhook = useCallback(async () => {
+    setConnectingWebhook(true)
+    setWebhookMessage(null)
+    setError(null)
+    try {
+      const result = await connectTelegramWebhook(token)
+      setWebhookMessage(`เชื่อมต่อ Webhook แล้ว: ${result.url}`)
+    } catch (caught) {
+      setError(messageOf(caught))
+    } finally {
+      setConnectingWebhook(false)
     }
   }, [token])
 
@@ -2119,7 +2136,18 @@ export function ManagerApp() {
                   >
                     ทดสอบส่งข้อความ
                   </button>
+                  <button
+                    type="button"
+                    disabled={connectingWebhook}
+                    onClick={() => void connectWebhook()}
+                    className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-[11.5px] font-bold text-slate-700 transition hover:bg-slate-50 disabled:opacity-60"
+                  >
+                    {connectingWebhook ? 'กำลังเชื่อมต่อ…' : 'ทำให้เป็นบอท (Webhook)'}
+                  </button>
                 </div>
+                {webhookMessage && (
+                  <p className="mt-2 text-[11.5px] font-semibold text-emerald-600">{webhookMessage}</p>
+                )}
               </section>
             )}
 

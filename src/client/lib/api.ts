@@ -627,6 +627,11 @@ export async function testTelegramSettings(token: string | null): Promise<void> 
   await readJson<{ ok: boolean }>(response)
 }
 
+export async function connectTelegramWebhook(token: string | null): Promise<{ url: string }> {
+  const response = await fetch('/api/settings/telegram/webhook', request(token, { method: 'POST' }))
+  return readJson<{ ok: boolean; url: string }>(response)
+}
+
 export async function notifyDaily(token: string | null): Promise<void> {
   const response = await fetch('/api/team/notify-daily', request(token, { method: 'POST' }))
   await readJson<{ ok: boolean }>(response)

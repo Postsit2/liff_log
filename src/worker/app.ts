@@ -2741,6 +2741,87 @@ export function createApp(authenticate: Authenticate = currentUser) {
     return c.json({ ok: true })
   })
 
+  /* --------------------------- telegram bot webhook ------------------------- */
+
+  app.post('/api/settings/telegram/webhook', async (c) => {
+    const denied = await guard(c, authenticate, 'admin')
+    if (denied) return denied
+    const db = c.get('db')
+    const storedToken = await getSetting(db, 'telegram_bot_token')
+    const botToken = await decryptTelegramToken(c.env, storedToken)
+    const chatId = await getSetting(db, 'telegram_chat_id')
+    if (!botToken || !chatId) return c.json({ error: 'ยังไม่ได้ตั้งค่า Telegram' }, 400)
+    const secret = crypto.randomUUID()
+    await setSetting(db, 'telegram_webhook_secret', secret)
+    const url = new URL(c.req.url).origin + '/api/telegram/webhook'
+    try {
+      const response = await fetch(`https://api.telegram.org/bot${botToken}/setWebhook`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url, secret_token: secret }),
+      })
+      if (!response.ok) return c.json({ error: 'ตั้งค่า webhook ไม่สำเร็จ' }, 502)
+    } catch {
+      return c.json({ error: 'เชื่อมต่อ Telegram ไม่ได้' }, 502)
+    }
+    return c.json({ ok: true, url })
+  })
+
+  app.post('/api/telegram/webhook', async (c) => {
+    const db = c.env.DB
+    if (!db) return c.json({ ok: true })
+    await ensureSchema(db)
+    const secret = await getSetting(db, 'telegram_webhook_secret')
+    if (secret) {
+      const header = c.req.header('X-Telegram-Bot-Api-Secret-Token')
+      if (header !== secret) return c.json({ ok: true })
+    }
+    const update: unknown = await c.req.json().catch(() => null)
+    if (!update || typeof update !== 'object' || Array.isArray(update))
+      return c.json({ ok: true })
+    const record = update as Record<string, unknown>
+    const message =
+      record.message && typeof record.message === 'object' && !Array.isArray(record.message)
+        ? (record.message as Record<string, unknown>)
+        : null
+    if (!message || typeof message.text !== 'string') return c.json({ ok: true })
+    const chat =
+      message.chat && typeof message.chat === 'object' && !Array.isArray(message.chat)
+        ? (message.chat as Record<string, unknown>)
+        : null
+    const chatId = chat && typeof chat.id === 'number' ? chat.id : null
+    if (chatId === null) return c.json({ ok: true })
+    const configuredChat = await getSetting(db, 'telegram_chat_id')
+    if (configuredChat && String(chatId) !== configuredChat.trim()) return c.json({ ok: true })
+    const botToken = await decryptTelegramToken(c.env, await getSetting(db, 'telegram_bot_token'))
+    if (!botToken) return c.json({ ok: true })
+    const text = message.text.trim()
+    const today = dayKeyOf(Date.now())
+    let reply = ''
+    if (text === '/start' || text === '/help') {
+      reply = 'คำสั่งที่ใช้ได้:\n/today - สรุปวันนี้\n/health - สถานะระบบ\n/help - แสดงคำสั่ง'
+    } else if (text === '/health') {
+      reply = `ระบบปกติ (${today})`
+    } else if (text === '/today') {
+      const report = await buildTeamReport(db, c.env, today, today.slice(0, 7), 'line')
+      const late = report.members.filter((member) => member.status === 'late')
+      const absent = report.members.filter((member) => member.status === 'absent')
+      reply = `สรุป ${today}\nมาสาย ${late.length} คน\nขาด ${absent.length} คน`
+    } else {
+      reply = 'ไม่รู้จักคำสั่ง พิมพ์ /help เพื่อดูคำสั่ง'
+    }
+    try {
+      await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chat_id: chatId, text: reply }),
+      })
+    } catch {
+      // Ignore delivery failures.
+    }
+    return c.json({ ok: true })
+  })
+
   app.notFound((c) =>
     c.req.path === '/api' || c.req.path.startsWith('/api/')
       ? c.json({ error: 'Endpoint not found.' }, 404)
