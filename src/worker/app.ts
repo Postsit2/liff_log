@@ -1575,6 +1575,31 @@ export function createApp(authenticate: Authenticate = currentUser) {
     return c.json(await retryD1(() => buildReport(c, range.date, range.month)))
   })
 
+  app.get('/api/summary', async (c) => {
+    const denied = await guard(c, authenticate, 'auth')
+    if (denied) return denied
+    const range = readRange(c)
+    if (!range) return c.json({ error: 'รูปแบบวันที่หรือเดือนไม่ถูกต้อง' }, 400)
+    const report = await retryD1(() => buildReport(c, range.date, range.month))
+    const user = c.get('user')
+    const viewTeam = await canViewTeam(c.req.raw, user, c.env, c.env.DB)
+    if (viewTeam) return c.json(report)
+    const self = report.members.filter((m) => m.id === user.id)
+    report.members = self
+    report.totals = {
+      staff: self.length,
+      present: self.filter((m) => m.day.records.length > 0).length,
+      onTime: self.filter((m) => m.status === 'on-time').length,
+      late: self.filter((m) => m.status === 'late').length,
+      absent: self.filter((m) => m.status === 'absent').length,
+      leave: self.filter((m) => m.status === 'leave').length,
+      dayMinutes: self.reduce((s, m) => s + m.day.minutes, 0),
+      monthMinutes: self.reduce((s, m) => s + m.month.minutes, 0),
+      monthOtMinutes: self.reduce((s, m) => s + m.month.otMinutes, 0),
+    }
+    return c.json(report)
+  })
+
   app.post('/api/team/leave', async (c) => {
     const body: unknown = await c.req.json().catch(() => null)
     if (!body || typeof body !== 'object' || Array.isArray(body))

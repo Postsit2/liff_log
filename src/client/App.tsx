@@ -1396,7 +1396,7 @@ export function App() {
                 )}
               </a>
             )}
-            {session?.canViewTeam && (
+            {session?.user && (
               <a
                 href="/summary"
                 className="flex h-11 flex-1 items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white/80 text-[12.5px] font-bold text-slate-600 transition hover:bg-white hover:text-slate-900"

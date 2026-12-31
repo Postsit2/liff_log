@@ -145,6 +145,16 @@ export async function getTeamReport(
   return readJson<TeamReport>(response)
 }
 
+export async function getSummaryReport(
+  token: string | null,
+  date: string,
+  month: string,
+): Promise<TeamReport> {
+  const query = new URLSearchParams({ date, month })
+  const response = await fetch(`/api/summary?${query}`, request(token))
+  return readJson<TeamReport>(response)
+}
+
 export async function saveEmployeeShift(
   token: string | null,
   memberId: string,

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { TeamMember, TeamReport } from '../shared/types'
 import { APP_VERSION } from '../shared/version'
 import { connectLiff } from './lib/liff'
-import { getSession, getTeamReport } from './lib/api'
+import { getSession, getSummaryReport } from './lib/api'
 import { downloadReportPdf } from './lib/pdf'
 import {
   clockTime,
@@ -43,6 +43,7 @@ export function SummaryApp() {
   const [booting, setBooting] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [canView, setCanView] = useState(false)
+  const [canViewTeam, setCanViewTeam] = useState(false)
   const [report, setReport] = useState<TeamReport | null>(null)
   const [loading, setLoading] = useState(false)
   const [date, setDate] = useState(() => todayKey())
@@ -64,7 +65,8 @@ export function SummaryApp() {
         const session = await getSession(idToken)
         if (cancelled) return
         setToken(idToken)
-        setCanView(Boolean(session.canViewTeam || session.canManage || session.canDashboard))
+        setCanView(Boolean(session.user))
+        setCanViewTeam(Boolean(session.canViewTeam || session.canManage || session.canDashboard))
       } catch (caught) {
         if (!cancelled) setError(caught instanceof Error ? caught.message : String(caught))
       } finally {
@@ -82,7 +84,7 @@ export function SummaryApp() {
     setLoading(true)
     setError(null)
     try {
-      const next = await getTeamReport(token, date, month)
+      const next = await getSummaryReport(token, date, month)
       setReport(next)
       if (!selectedId && next.members.length > 0) setSelectedId(next.members[0].id)
     } catch (caught) {
@@ -153,22 +155,24 @@ export function SummaryApp() {
               onChange={(e) => changeDate(e.target.value)}
               className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-[12px] font-semibold"
             />
-            <div className="flex rounded-xl border border-slate-200 bg-white p-0.5">
-              <button
-                type="button"
-                onClick={() => setView('individual')}
-                className={`rounded-lg px-3 py-1.5 text-[11.5px] font-bold ${view === 'individual' ? 'bg-[#06C755] text-white' : 'text-slate-600'}`}
-              >
-                รายบุคคล
-              </button>
-              <button
-                type="button"
-                onClick={() => setView('group')}
-                className={`rounded-lg px-3 py-1.5 text-[11.5px] font-bold ${view === 'group' ? 'bg-[#06C755] text-white' : 'text-slate-600'}`}
-              >
-                กลุ่ม (A5)
-              </button>
-            </div>
+            {canViewTeam && (
+              <div className="flex rounded-xl border border-slate-200 bg-white p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setView('individual')}
+                  className={`rounded-lg px-3 py-1.5 text-[11.5px] font-bold ${view === 'individual' ? 'bg-[#06C755] text-white' : 'text-slate-600'}`}
+                >
+                  รายบุคคล
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setView('group')}
+                  className={`rounded-lg px-3 py-1.5 text-[11.5px] font-bold ${view === 'group' ? 'bg-[#06C755] text-white' : 'text-slate-600'}`}
+                >
+                  กลุ่ม (A5)
+                </button>
+              </div>
+            )}
             <button
               type="button"
               onClick={handlePrint}
@@ -197,27 +201,29 @@ export function SummaryApp() {
 
         {report && view === 'individual' && (
           <div className="mx-auto max-w-5xl">
-            <div className="no-print mb-3 flex flex-wrap gap-1.5">
-              {report.members.map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => setSelectedId(m.id)}
-                  className={`rounded-xl px-3 py-1.5 text-[11.5px] font-bold ${
-                    selectedId === m.id
-                      ? 'bg-[#06C755] text-white'
-                      : 'border border-slate-200 bg-white text-slate-600'
-                  }`}
-                >
-                  {m.name}
-                </button>
-              ))}
-            </div>
+            {canViewTeam && report.members.length > 1 && (
+              <div className="no-print mb-3 flex flex-wrap gap-1.5">
+                {report.members.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setSelectedId(m.id)}
+                    className={`rounded-xl px-3 py-1.5 text-[11.5px] font-bold ${
+                      selectedId === m.id
+                        ? 'bg-[#06C755] text-white'
+                        : 'border border-slate-200 bg-white text-slate-600'
+                    }`}
+                  >
+                    {m.name}
+                  </button>
+                ))}
+              </div>
+            )}
             {selectedMember && <TimeCard member={selectedMember} report={report} />}
           </div>
         )}
 
-        {report && view === 'group' && (
+        {report && view === 'group' && canViewTeam && (
           <div className="mx-auto flex max-w-5xl flex-col items-center gap-4">
             {report.members.map((m) => (
               <div key={m.id} className="print-card w-full max-w-[420px]">
