@@ -42,6 +42,8 @@ export function lastDayOfMonth(month: string): string {
   return `${month}-${String(day).padStart(2, '0')}`
 }
 
+export const SCHEMA_VERSION = '2026-12-31'
+
 const schema = [
   `CREATE TABLE IF NOT EXISTS attendance (
     id TEXT PRIMARY KEY,
@@ -165,6 +167,10 @@ const schema = [
     count INTEGER NOT NULL,
     window_start INTEGER NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS schema_versions (
+    version TEXT PRIMARY KEY,
+    applied_at INTEGER NOT NULL
+  )`,
   `CREATE INDEX IF NOT EXISTS backups_created ON backups(created_at DESC)`,
 ]
 
@@ -192,6 +198,10 @@ export function ensureSchema(db: D1Database): Promise<void> {
           // Column already exists; ignore.
         }
       }
+      await db
+        .prepare('INSERT OR IGNORE INTO schema_versions (version, applied_at) VALUES (?, ?)')
+        .bind(SCHEMA_VERSION, Date.now())
+        .run()
     }).catch((error) => {
       ready.delete(db)
       throw error
@@ -199,6 +209,17 @@ export function ensureSchema(db: D1Database): Promise<void> {
     ready.set(db, pending)
   }
   return pending
+}
+
+export async function getSchemaVersion(db: D1Database): Promise<string | null> {
+  try {
+    const row = await db
+      .prepare('SELECT version FROM schema_versions ORDER BY applied_at DESC LIMIT 1')
+      .first<{ version: string }>()
+    return row?.version ?? null
+  } catch {
+    return null
+  }
 }
 
 export type AttendanceRow = {

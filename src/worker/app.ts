@@ -36,6 +36,7 @@ import {
   summarizeDay,
   summarizeDays,
   upsertEmployee,
+  getSchemaVersion,
   type AttendanceRow,
   type EmployeeRow,
 } from './db'
@@ -718,7 +719,11 @@ const buildTeamReport = async (
 export function createApp(authenticate: Authenticate = currentUser) {
   const app = new Hono<AppContext>()
 
-  app.get('/api/health', (c) => c.json({ ok: true, version: APP_VERSION }))
+  app.get('/api/health', async (c) => {
+    const db = c.env.DB
+    const schemaVersion = db ? await getSchemaVersion(db).catch(() => null) : null
+    return c.json({ ok: true, version: APP_VERSION, schemaVersion })
+  })
 
   app.get('/api/health/db', async (c) => {
     if (!c.env.DB) return c.json({ ok: false, error: 'DB not configured' }, 503)
