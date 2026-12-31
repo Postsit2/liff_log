@@ -572,6 +572,25 @@ export async function deleteHoliday(token: string | null, day: string): Promise<
   await readJson<{ ok: boolean }>(response)
 }
 
+export async function exportMyData(token: string | null): Promise<void> {
+  const response = await fetch('/api/attendance/export', request(token))
+  const body = await readJson<Record<string, unknown>>(response)
+  const blob = new Blob([JSON.stringify(body, null, 2)], { type: 'application/json' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `my-attendance-data-${Date.now()}.json`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  URL.revokeObjectURL(url)
+}
+
+export async function deleteMyAccount(token: string | null): Promise<void> {
+  const response = await fetch('/api/attendance/account', request(token, { method: 'DELETE' }))
+  await readJson<{ ok: boolean }>(response)
+}
+
 export async function notifyDaily(token: string | null): Promise<void> {
   const response = await fetch('/api/team/notify-daily', request(token, { method: 'POST' }))
   await readJson<{ ok: boolean }>(response)

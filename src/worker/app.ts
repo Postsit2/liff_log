@@ -49,6 +49,7 @@ type AppContext = {
 type Authenticate = (request: Request, env: Env) => Promise<AttendanceUser | null>
 
 const HISTORY_LIMIT = 200
+const punchRateLimits = new Map<string, number>()
 const NOTE_LIMIT = 200
 const WORK_START_DEFAULT = '09:00'
 const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/
@@ -181,7 +182,7 @@ async function monthIsLocked(db: D1Database, month: string): Promise<boolean> {
   return (await readLockedMonths(db)).includes(month)
 }
 
-type Announcement = { id: string; text: string; requireAck: boolean; updatedAt: number }
+type Announcement = { id: string; text: string; requireAck: boolean; updatedAt: number; expiresAt?: number | null }
 
 /** Reads the announcement list; falls back to the old single-text setting. */
 function parseAnnouncements(raw: string | null, legacy: string | null): Announcement[] {
@@ -195,12 +196,19 @@ function parseAnnouncements(raw: string | null, legacy: string | null): Announce
           if (typeof record.id !== 'string' || typeof record.text !== 'string') return []
           const text = record.text.trim()
           if (!text) return []
+          const expiresAt =
+            typeof record.expiresAt === 'number' && Number.isFinite(record.expiresAt)
+              ? record.expiresAt
+              : null
+          // Hide announcements that have already expired.
+          if (expiresAt !== null && expiresAt <= Date.now()) return []
           return [
             {
               id: record.id,
               text,
               requireAck: record.requireAck === true,
               updatedAt: typeof record.updatedAt === 'number' ? record.updatedAt : 0,
+              expiresAt,
             },
           ]
         })
@@ -948,6 +956,15 @@ export function createApp(authenticate: Authenticate = currentUser) {
     const start = Date.now()
     const user = c.get('user')
     const db = c.get('db')
+    // Simple per-user rate limit to reduce abuse.
+    const rateKey = `${user?.id ?? 'anon'}:${Math.floor(Date.now() / 60_000)}`
+    const currentCount = (punchRateLimits.get(rateKey) ?? 0) + 1
+    if (currentCount > 20) {
+      return c.json({ error: 'คำขอมากเกินไป กรุณารอสักครู่' }, 429)
+    }
+    punchRateLimits.set(rateKey, currentCount)
+    // Keep the map small.
+    if (punchRateLimits.size > 10_000) punchRateLimits.clear()
     console.log(
       JSON.stringify({
         level: 'info',
@@ -1067,6 +1084,17 @@ export function createApp(authenticate: Authenticate = currentUser) {
             return c.json({ error: 'อุปกรณ์นี้ถูกใช้โดยบัญชีอื่นเมื่อเร็วๆ นี้' }, 403)
           }
         }
+      }
+    }
+
+    // Soft device binding: record (do not block) when the device changes.
+    if (parsed.deviceId) {
+      const previousDevice = await db
+        .prepare('SELECT device_id FROM attendance WHERE owner_sub = ? ORDER BY at DESC LIMIT 1')
+        .bind(user.id)
+        .first<{ device_id: string | null }>()
+      if (previousDevice?.device_id && previousDevice.device_id !== parsed.deviceId) {
+        await insertAudit(db, user.id, 'device_changed', `${previousDevice.device_id} -> ${parsed.deviceId}`)
       }
     }
 
@@ -1376,6 +1404,59 @@ export function createApp(authenticate: Authenticate = currentUser) {
     return c.json({ ok: true }, 201)
   })
 
+  /* --------------------------- PDPA data export/delete ---------------------- */
+
+  app.get('/api/attendance/export', async (c) => {
+    const denied = await guard(c, authenticate, 'auth')
+    if (denied) return denied
+    const user = c.get('user')
+    const db = c.get('db')
+    const attendance = await db
+      .prepare('SELECT * FROM attendance WHERE owner_sub = ? ORDER BY at')
+      .bind(user.id)
+      .all()
+    const leaves = await db
+      .prepare('SELECT * FROM leaves WHERE owner_sub = ?')
+      .bind(user.id)
+      .all()
+    const leaveRequests = await db
+      .prepare('SELECT * FROM leave_requests WHERE owner_sub = ?')
+      .bind(user.id)
+      .all()
+    const correctionRequests = await db
+      .prepare('SELECT * FROM correction_requests WHERE owner_sub = ?')
+      .bind(user.id)
+      .all()
+    const employee = await db
+      .prepare('SELECT * FROM employees WHERE owner_sub = ?')
+      .bind(user.id)
+      .first()
+    return c.json({
+      exportedAt: Date.now(),
+      user,
+      employee,
+      attendance: attendance.results,
+      leaves: leaves.results,
+      leaveRequests: leaveRequests.results,
+      correctionRequests: correctionRequests.results,
+    })
+  })
+
+  app.delete('/api/attendance/account', async (c) => {
+    const denied = await guard(c, authenticate, 'auth')
+    if (denied) return denied
+    const user = c.get('user')
+    const db = c.get('db')
+    await db.prepare('DELETE FROM attendance WHERE owner_sub = ?').bind(user.id).run()
+    await db.prepare('DELETE FROM leaves WHERE owner_sub = ?').bind(user.id).run()
+    await db.prepare('DELETE FROM leave_requests WHERE owner_sub = ?').bind(user.id).run()
+    await db.prepare('DELETE FROM correction_requests WHERE owner_sub = ?').bind(user.id).run()
+    await db.prepare('DELETE FROM qr_announcement_acks WHERE owner_sub = ?').bind(user.id).run()
+    await db.prepare('DELETE FROM employees WHERE owner_sub = ?').bind(user.id).run()
+    await insertAudit(db, user.id, 'account_deleted', user.id)
+    return c.json({ ok: true })
+  })
+
   /* ------------------------------- team report ------------------------------ */
 
   const teamViewGuard: MiddlewareHandler<AppContext> = async (c, next) => {
@@ -1671,17 +1752,27 @@ export function createApp(authenticate: Authenticate = currentUser) {
           return c.json({ error: `ข้อความประกาศยาวเกิน ${QR_ANNOUNCEMENT_MAX} ตัวอักษร` }, 400)
         if (typeof item.requireAck !== 'boolean')
           return c.json({ error: 'ค่าต้องกดรับทราบไม่ถูกต้อง' }, 400)
+        let expiresAt: number | null = null
+        if (item.expiresAt !== undefined && item.expiresAt !== null) {
+          if (typeof item.expiresAt !== 'number' || !Number.isFinite(item.expiresAt))
+            return c.json({ error: 'วันหมดอายุไม่ถูกต้อง' }, 400)
+          expiresAt = item.expiresAt
+        }
         let id = typeof item.id === 'string' && item.id ? item.id.slice(0, 64) : crypto.randomUUID()
         if (seen.has(id)) id = crypto.randomUUID()
         seen.add(id)
         const previous = storedById.get(id)
         const changed =
-          !previous || previous.text !== text || previous.requireAck !== item.requireAck
+          !previous ||
+          previous.text !== text ||
+          previous.requireAck !== item.requireAck ||
+          (previous.expiresAt ?? null) !== expiresAt
         items.push({
           id,
           text,
           requireAck: item.requireAck,
           updatedAt: changed ? Date.now() : previous.updatedAt,
+          expiresAt,
         })
       }
       await setSetting(db, QR_ANNOUNCEMENTS_KEY, JSON.stringify(items))
@@ -1814,6 +1905,111 @@ export function createApp(authenticate: Authenticate = currentUser) {
       viewerIds: viewerIds ?? (await readStoredViewerIds(db)),
       dashboardIds: dashboardIds ?? (await readStoredDashboardIds(db)),
     })
+  })
+
+  /* --------------------------- Backups (manager) ---------------------------- */
+
+  app.get('/api/admin/backups', async (c) => {
+    const denied = await guard(c, authenticate, 'admin')
+    if (denied) return denied
+    const db = c.get('db')
+    const rows = await db
+      .prepare('SELECT id, created_at, kind FROM backups ORDER BY created_at DESC LIMIT 20')
+      .all<{ id: string; created_at: number; kind: string }>()
+    return c.json({ backups: rows.results })
+  })
+
+  app.post('/api/admin/backup/restore', async (c) => {
+    const denied = await guard(c, authenticate, 'admin')
+    if (denied) return denied
+    const db = c.get('db')
+    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null
+    const id = typeof body?.id === 'string' ? body.id : null
+    const row = id
+      ? await db.prepare('SELECT payload FROM backups WHERE id = ?').bind(id).first<{ payload: string }>()
+      : await db.prepare('SELECT payload FROM backups ORDER BY created_at DESC LIMIT 1').first<{ payload: string }>()
+    if (!row?.payload) return c.json({ error: 'ไม่พบข้อมูลสำรอง' }, 404)
+    let data: {
+      attendance?: { results?: Record<string, unknown>[] }
+      employees?: { results?: Record<string, unknown>[] }
+      settings?: { results?: Record<string, unknown>[] }
+      branches?: { results?: Record<string, unknown>[] }
+    }
+    try {
+      data = JSON.parse(row.payload)
+    } catch {
+      return c.json({ error: 'ข้อมูลสำรองไม่ถูกต้อง' }, 400)
+    }
+    // Clear and restore the main tables. Keep schema intact.
+    await db.prepare('DELETE FROM attendance').run()
+    await db.prepare('DELETE FROM employees').run()
+    await db.prepare('DELETE FROM branches').run()
+    // Restore settings only for keys present in backup.
+    const attRows = data.attendance?.results ?? []
+    const empRows = data.employees?.results ?? []
+    const branchRows = data.branches?.results ?? []
+    const settingsRows = data.settings?.results ?? []
+    const statements = []
+    for (const r of attRows) {
+      statements.push(
+        db
+          .prepare(
+            'INSERT INTO attendance (id, owner_sub, kind, at, day, note, photo_key, lat, lon, branch_id, device_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          )
+          .bind(
+            r.id,
+            r.owner_sub,
+            r.kind,
+            r.at,
+            r.day,
+            r.note ?? null,
+            r.photo_key ?? null,
+            r.lat ?? null,
+            r.lon ?? null,
+            r.branch_id ?? null,
+            r.device_id ?? null,
+            r.created_at ?? r.at,
+          ),
+      )
+    }
+    for (const r of empRows) {
+      statements.push(
+        db
+          .prepare(
+            'INSERT INTO employees (owner_sub, name, nickname, picture, shift, is_new, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          )
+          .bind(
+            r.owner_sub,
+            r.name,
+            r.nickname ?? null,
+            r.picture ?? null,
+            r.shift ?? null,
+            r.is_new ?? 0,
+            r.updated_at ?? Date.now(),
+          ),
+      )
+    }
+    for (const r of branchRows) {
+      statements.push(
+        db
+          .prepare(
+            'INSERT INTO branches (id, name, lat, lon, radius, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+          )
+          .bind(r.id, r.name, r.lat, r.lon, r.radius ?? 100, r.created_at ?? Date.now()),
+      )
+    }
+    for (const r of settingsRows) {
+      statements.push(
+        db
+          .prepare(
+            'INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at',
+          )
+          .bind(r.key, r.value, r.updated_at ?? Date.now()),
+      )
+    }
+    if (statements.length) await db.batch(statements)
+    await insertAudit(db, c.get('user').id, 'backup_restored', id ?? 'latest')
+    return c.json({ ok: true, restored: { attendance: attRows.length, employees: empRows.length, branches: branchRows.length, settings: settingsRows.length } })
   })
 
   /* --------------------------- Branches (manager) --------------------------- */

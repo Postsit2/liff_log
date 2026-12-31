@@ -1834,6 +1834,35 @@ export function ManagerApp() {
                           />
                           ต้องกดรับทราบก่อนสแกน
                         </label>
+                        <label className="flex items-center gap-1.5 text-[11px] font-bold text-slate-600">
+                          หมดอายุ:
+                          <input
+                            type="datetime-local"
+                            value={
+                              item.expiresAt
+                                ? new Date(item.expiresAt - new Date().getTimezoneOffset() * 60000)
+                                    .toISOString()
+                                    .slice(0, 16)
+                                : ''
+                            }
+                            onChange={(event) => {
+                              const value = event.target.value
+                              setQrAnnouncements((items) =>
+                                items.map((entry) =>
+                                  entry.id === item.id
+                                    ? {
+                                        ...entry,
+                                        expiresAt: value
+                                          ? new Date(value).getTime()
+                                          : null,
+                                      }
+                                    : entry,
+                                ),
+                              )
+                            }}
+                            className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700"
+                          />
+                        </label>
                         <div className="flex items-center gap-2">
                           <span className="text-[10px] font-medium text-slate-400 tabular-nums">
                             {index + 1} · {item.text.length}/500

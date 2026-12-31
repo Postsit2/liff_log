@@ -21,7 +21,8 @@ import type {
   Session,
 } from '../shared/types'
 import { connectLiff, scanQrWithLine, type LiffProfile } from './lib/liff'
-import { ackAnnouncements, getAttendance, getNewEmployeeCount, getOwnCorrectionRequests, getOwnLeaveRequests, getSession, punch, requestCorrection, requestLeave } from './lib/api'
+import { ackAnnouncements, deleteMyAccount, exportMyData, getAttendance, getNewEmployeeCount, getOwnCorrectionRequests, getOwnLeaveRequests, getSession, punch, requestCorrection, requestLeave } from './lib/api'
+import { parseQueue, processOfflineQueue, stringifyQueue } from './lib/offlineQueue'
 import { APP_VERSION } from '../shared/version'
 import {
   clockNow,
@@ -412,26 +413,31 @@ export function App() {
     return () => window.clearTimeout(timer)
   }, [autoSuccess])
 
+  const [queuedCount, setQueuedCount] = useState(0)
+  const [pdpaBusy, setPdpaBusy] = useState<'export' | 'delete' | null>(null)
+  const refreshQueuedCount = useCallback(() => {
+    try {
+      const raw = localStorage.getItem('offlinePunchQueue')
+      const queue = raw ? (JSON.parse(raw) as unknown[]) : []
+      setQueuedCount(Array.isArray(queue) ? queue.length : 0)
+    } catch {
+      setQueuedCount(0)
+    }
+  }, [])
+
   const syncOfflineQueue = useCallback(async () => {
     if (!token || !state?.user) return
     const raw = localStorage.getItem('offlinePunchQueue')
-    if (!raw) return
-    let queue: {
-      kind: PunchKind
-      coords?: { lat: number; lon: number }
-      noCamera?: boolean
-      qrToken?: string
-      deviceId?: string
-      queuedAt: number
-    }[] = []
-    try {
-      queue = JSON.parse(raw)
-    } catch {
+    const queue = parseQueue(raw)
+    if (queue.length === 0) {
+      if (raw) localStorage.removeItem('offlinePunchQueue')
+      setQueuedCount(0)
       return
     }
-    const remaining: typeof queue = []
-    for (const item of queue) {
-      try {
+    const now = Date.now()
+    const { remaining, synced, dropped } = await processOfflineQueue(
+      queue,
+      async (item) => {
         const next = await punch(
           token,
           item.kind,
@@ -442,20 +448,32 @@ export function App() {
           item.deviceId,
         )
         setState(next)
-        setNotice('ซิงก์ลงเวลาออฟไลน์สำเร็จ')
-      } catch {
-        remaining.push(item)
-      }
-    }
-    localStorage.setItem('offlinePunchQueue', JSON.stringify(remaining))
+        return next
+      },
+      now,
+    )
+    if (remaining.length === 0) localStorage.removeItem('offlinePunchQueue')
+    else localStorage.setItem('offlinePunchQueue', stringifyQueue(remaining))
+    setQueuedCount(remaining.length)
+    if (dropped > 0)
+      setNotice('รายการออฟไลน์บางรายการไม่สามารถซิงก์ได้ (สถานะเปลี่ยนแล้ว)')
+    if (synced > 0) setNotice(`ซิงก์ลงเวลาออฟไลน์สำเร็จ ${synced} รายการ`)
   }, [token, state?.user])
 
   useEffect(() => {
     void syncOfflineQueue()
+    refreshQueuedCount()
     const onOnline = () => void syncOfflineQueue()
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void syncOfflineQueue()
+    }
     window.addEventListener('online', onOnline)
-    return () => window.removeEventListener('online', onOnline)
-  }, [syncOfflineQueue])
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.removeEventListener('online', onOnline)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [syncOfflineQueue, refreshQueuedCount])
 
   useEffect(() => {
     const audio = new Audio('/success.mp3')
@@ -544,8 +562,8 @@ export function App() {
       busy.current = true
       setPending(kind)
       setError(null)
+      let coords: { lat: number; lon: number } | undefined
       try {
-        let coords: { lat: number; lon: number } | undefined
         if (kind === 'in' && 'geolocation' in navigator) {
           try {
             const position = await new Promise<GeolocationPosition>((resolve, reject) =>
@@ -593,9 +611,20 @@ export function App() {
             qrToken?: string
             deviceId?: string
             queuedAt: number
+            attempts?: number
           }[]
-          queue.push({ kind, noCamera, qrToken, deviceId, queuedAt: Date.now() })
+
+          queue.push({
+            kind,
+            noCamera,
+            qrToken,
+            deviceId,
+            coords,
+            queuedAt: Date.now(),
+            attempts: 0,
+          })
           localStorage.setItem('offlinePunchQueue', JSON.stringify(queue))
+          refreshQueuedCount()
           setNotice('บันทึกออฟไลน์แล้ว จะซิงก์เมื่อออนไลน์')
         } else {
           setError(messageOf(caught))
@@ -684,6 +713,18 @@ export function App() {
         .reduce((sum, d) => sum + d.otMinutes, 0)
     : 0
   const history = state ? state.days.filter((entry) => entry.day !== today?.day) : []
+  const punchCounts = state
+    ? state.days.reduce(
+        (acc, entry) => {
+          for (const record of entry.records) {
+            if (record.kind === 'in') acc.in += 1
+            else acc.out += 1
+          }
+          return acc
+        },
+        { in: 0, out: 0 },
+      )
+    : { in: 0, out: 0 }
   const todayKeyValue = todayKey()
   const anomalyCount = history.filter(
     (entry) =>
@@ -923,6 +964,12 @@ export function App() {
 
               </div>
             </section>
+
+            {queuedCount > 0 && (
+              <div className="rounded-2xl border border-amber-100 bg-amber-50 px-4 py-2 text-[12px] font-semibold text-amber-700">
+                รายการลงเวลาออฟไลน์ที่รอซิงก์: {queuedCount}
+              </div>
+            )}
 
             {(notice || error) && (
               <div
@@ -1237,7 +1284,9 @@ export function App() {
               <div className="mb-3 flex items-center justify-between">
                 <h2 className="text-[13px] font-extrabold text-slate-800">ประวัติการลงเวลา</h2>
                 <span className="text-[10.5px] font-semibold text-slate-400">
-                  {anomalyCount > 0 ? `ต้องตรวจสอบ ${anomalyCount} วัน` : 'ย้อนหลัง 30 วัน'}
+                  {anomalyCount > 0
+                    ? `ต้องตรวจสอบ ${anomalyCount} วัน`
+                    : `เข้างาน ${punchCounts.in} · ออกงาน ${punchCounts.out}`}
                 </span>
               </div>
               {history.length > 0 ? (
@@ -1283,6 +1332,49 @@ export function App() {
                 )}
               </div>
             )}
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={pdpaBusy !== null}
+                onClick={async () => {
+                  setPdpaBusy('export')
+                  setError(null)
+                  try {
+                    await exportMyData(token)
+                    setNotice('ดาวน์โหลดข้อมูลของคุณแล้ว')
+                  } catch (caught) {
+                    setError(messageOf(caught))
+                  } finally {
+                    setPdpaBusy(null)
+                  }
+                }}
+                className="flex h-10 flex-1 items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white/80 text-[12px] font-bold text-slate-600 transition hover:bg-white hover:text-slate-900 disabled:opacity-60"
+              >
+                {pdpaBusy === 'export' ? <Loader2 className="size-4 animate-spin" /> : null}
+                ดาวน์โหลดข้อมูลของฉัน
+              </button>
+              <button
+                type="button"
+                disabled={pdpaBusy !== null}
+                onClick={async () => {
+                  if (!window.confirm('ลบบัญชีและข้อมูลทั้งหมดของคุณหรือไม่?')) return
+                  setPdpaBusy('delete')
+                  setError(null)
+                  try {
+                    await deleteMyAccount(token)
+                    window.location.reload()
+                  } catch (caught) {
+                    setError(messageOf(caught))
+                    setPdpaBusy(null)
+                  }
+                }}
+                className="flex h-10 flex-1 items-center justify-center gap-2 rounded-2xl border border-rose-200 bg-rose-50 text-[12px] font-bold text-rose-600 transition hover:bg-rose-100 disabled:opacity-60"
+              >
+                {pdpaBusy === 'delete' ? <Loader2 className="size-4 animate-spin" /> : null}
+                ลบบัญชีของฉัน
+              </button>
+            </div>
 
             <p className="pb-2 text-center text-[10.5px] font-medium leading-relaxed text-slate-400">
               เวลาทั้งหมดคิดตามเขตเวลา Asia/Bangkok · บันทึกในระบบขององค์กร

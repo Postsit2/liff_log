@@ -73,7 +73,7 @@ export type CorrectionRequest = {
   oldNote?: string | null
 }
 
-export type QrAnnouncement = { id: string; text: string; requireAck: boolean; updatedAt: number }
+export type QrAnnouncement = { id: string; text: string; requireAck: boolean; updatedAt: number; expiresAt?: number | null }
 export type QrAnnouncementView = QrAnnouncement & { acked: boolean }
 
 export type QrMode = 'off' | 'on' | 'auto'
