@@ -964,6 +964,21 @@ export function App() {
                 )}
 
               </div>
+
+              <div className="mt-5 flex flex-col items-center gap-1.5">
+                {avatar ? (
+                  <img
+                    src={avatar}
+                    alt={displayName}
+                    className="size-12 rounded-full object-cover ring-2 ring-white shadow-md"
+                  />
+                ) : (
+                  <span className="flex size-12 items-center justify-center rounded-full bg-[#E7F9EF] text-[15px] font-extrabold text-[#05A34A] ring-2 ring-white shadow-md">
+                    {displayName.slice(0, 1).toUpperCase()}
+                  </span>
+                )}
+                <p className="text-[12px] font-bold text-slate-600">{displayName}</p>
+              </div>
             </section>
 
             {queuedCount > 0 && (
