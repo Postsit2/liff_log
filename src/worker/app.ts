@@ -2797,16 +2797,91 @@ export function createApp(authenticate: Authenticate = currentUser) {
     if (!botToken) return c.json({ ok: true })
     const text = message.text.trim()
     const today = dayKeyOf(Date.now())
+    const parts = text.split(/\s+/)
+    const command = (parts[0] || '').split('@')[0].toLowerCase()
+    const args = parts.slice(1).join(' ').trim()
     let reply = ''
-    if (text === '/start' || text === '/help') {
-      reply = 'คำสั่งที่ใช้ได้:\n/today - สรุปวันนี้\n/health - สถานะระบบ\n/help - แสดงคำสั่ง'
-    } else if (text === '/health') {
+    if (command === '/start' || command === '/help') {
+      reply =
+        'คำสั่งที่ใช้ได้:\n' +
+        '/today - สรุปวันนี้\n' +
+        '/health - สถานะระบบ\n' +
+        '/announcements - ดูประกาศ\n' +
+        '/announce <ข้อความ> - เพิ่มประกาศ\n' +
+        '/editannounce <id> <ข้อความ> - แก้ไขประกาศ\n' +
+        '/delannounce <id> - ลบประกาศ\n' +
+        '/help - แสดงคำสั่ง'
+    } else if (command === '/health') {
       reply = `ระบบปกติ (${today})`
-    } else if (text === '/today') {
+    } else if (command === '/today') {
       const report = await buildTeamReport(db, c.env, today, today.slice(0, 7), 'line')
       const late = report.members.filter((member) => member.status === 'late')
       const absent = report.members.filter((member) => member.status === 'absent')
       reply = `สรุป ${today}\nมาสาย ${late.length} คน\nขาด ${absent.length} คน`
+    } else if (command === '/announcements') {
+      const items = await readAnnouncements(db)
+      if (items.length === 0) reply = 'ยังไม่มีประกาศ'
+      else reply = items.map((item) => `${item.id.slice(0, 8)}: ${item.text}`).join('\n')
+    } else if (command === '/announce') {
+      if (!args) {
+        reply = 'กรุณาระบุข้อความประกาศ'
+      } else if (args.length > QR_ANNOUNCEMENT_MAX) {
+        reply = `ข้อความประกาศยาวเกิน ${QR_ANNOUNCEMENT_MAX} ตัวอักษร`
+      } else {
+        const items = await readAnnouncements(db)
+        if (items.length >= QR_ANNOUNCEMENT_MAX_ITEMS) {
+          reply = `เพิ่มประกาศได้ไม่เกิน ${QR_ANNOUNCEMENT_MAX_ITEMS} รายการ`
+        } else {
+          items.push({
+            id: crypto.randomUUID(),
+            text: args,
+            requireAck: false,
+            updatedAt: Date.now(),
+            expiresAt: null,
+          })
+          await setSetting(db, QR_ANNOUNCEMENTS_KEY, JSON.stringify(items))
+          await insertAudit(db, 'telegram', 'qr_announcements_changed', args.slice(0, 500))
+          reply = 'เพิ่มประกาศแล้ว'
+        }
+      }
+    } else if (command === '/editannounce') {
+      const [idPrefix, ...rest] = args.split(/\s+/)
+      const newText = rest.join(' ').trim()
+      if (!idPrefix || !newText) {
+        reply = 'ใช้: /editannounce <id> <ข้อความ>'
+      } else if (newText.length > QR_ANNOUNCEMENT_MAX) {
+        reply = `ข้อความประกาศยาวเกิน ${QR_ANNOUNCEMENT_MAX} ตัวอักษร`
+      } else {
+        const items = await readAnnouncements(db)
+        const index = items.findIndex((item) => item.id.startsWith(idPrefix))
+        if (index === -1) {
+          reply = 'ไม่พบประกาศนี้'
+        } else {
+          items[index] = {
+            ...items[index],
+            text: newText,
+            updatedAt: Date.now(),
+          }
+          await setSetting(db, QR_ANNOUNCEMENTS_KEY, JSON.stringify(items))
+          await insertAudit(db, 'telegram', 'qr_announcements_changed', newText.slice(0, 500))
+          reply = 'แก้ไขประกาศแล้ว'
+        }
+      }
+    } else if (command === '/delannounce') {
+      const idPrefix = args.trim()
+      if (!idPrefix) {
+        reply = 'ใช้: /delannounce <id>'
+      } else {
+        const items = await readAnnouncements(db)
+        const next = items.filter((item) => !item.id.startsWith(idPrefix))
+        if (next.length === items.length) {
+          reply = 'ไม่พบประกาศนี้'
+        } else {
+          await setSetting(db, QR_ANNOUNCEMENTS_KEY, JSON.stringify(next))
+          await insertAudit(db, 'telegram', 'qr_announcements_changed', null)
+          reply = 'ลบประกาศแล้ว'
+        }
+      }
     } else {
       reply = 'ไม่รู้จักคำสั่ง พิมพ์ /help เพื่อดูคำสั่ง'
     }
