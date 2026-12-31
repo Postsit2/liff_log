@@ -111,11 +111,19 @@ export function SummaryApp() {
   )
 
   const handlePrint = useCallback(() => {
-    window.print()
+    try {
+      window.print()
+    } catch (e) {
+      console.error('print failed', e)
+    }
   }, [])
 
   const handlePdf = useCallback(() => {
-    if (report) downloadReportPdf(report)
+    try {
+      if (report) downloadReportPdf(report)
+    } catch (e) {
+      console.error('pdf failed', e)
+    }
   }, [report])
 
   if (booting) {

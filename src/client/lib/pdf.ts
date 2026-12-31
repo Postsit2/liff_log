@@ -76,5 +76,14 @@ export function downloadReportPdf(report: TeamReport, members?: TeamReport['memb
     pdf.addImage(dataUrl, 'PNG', 0, 0, pageWidth, pageHeight)
   })
 
-  pdf.save(`team-${report.date}.pdf`)
+  const blob = pdf.output('blob')
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `team-${report.date}.pdf`
+  a.rel = 'noopener'
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 40000)
 }
