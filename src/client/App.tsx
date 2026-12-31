@@ -415,6 +415,7 @@ export function App() {
 
   const [queuedCount, setQueuedCount] = useState(0)
   const [pdpaBusy, setPdpaBusy] = useState<'export' | 'delete' | null>(null)
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
   const refreshQueuedCount = useCallback(() => {
     try {
       const raw = localStorage.getItem('offlinePunchQueue')
@@ -1357,18 +1358,7 @@ export function App() {
               <button
                 type="button"
                 disabled={pdpaBusy !== null}
-                onClick={async () => {
-                  if (!window.confirm('ลบบัญชีและข้อมูลทั้งหมดของคุณหรือไม่?')) return
-                  setPdpaBusy('delete')
-                  setError(null)
-                  try {
-                    await deleteMyAccount(token)
-                    window.location.reload()
-                  } catch (caught) {
-                    setError(messageOf(caught))
-                    setPdpaBusy(null)
-                  }
-                }}
+                onClick={() => setDeleteConfirmOpen(true)}
                 className="flex h-10 flex-1 items-center justify-center gap-2 rounded-2xl border border-rose-200 bg-rose-50 text-[12px] font-bold text-rose-600 transition hover:bg-rose-100 disabled:opacity-60"
               >
                 {pdpaBusy === 'delete' ? <Loader2 className="size-4 animate-spin" /> : null}
@@ -1383,6 +1373,47 @@ export function App() {
           </div>
         )}
       </div>
+    {deleteConfirmOpen && (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+        <div className="w-full max-w-sm rounded-3xl bg-white p-5 shadow-xl">
+          <p className="text-center text-[14.5px] font-extrabold text-slate-800">
+            ยืนยันการลบบัญชี
+          </p>
+          <div className="mt-3 rounded-2xl border border-rose-100 bg-rose-50/80 px-4 py-3 text-[12.5px] font-bold leading-relaxed text-rose-800">
+            ลบแล้วไม่สามารถกู้คืนได้ทุกกรณี และมีผลต่อเงินเดือน
+          </div>
+          <div className="mt-4 flex gap-2">
+            <button
+              type="button"
+              onClick={() => setDeleteConfirmOpen(false)}
+              className="flex h-11 flex-1 items-center justify-center rounded-2xl border border-slate-200 bg-white text-[13px] font-bold text-slate-600"
+            >
+              ยกเลิก
+            </button>
+            <button
+              type="button"
+              disabled={pdpaBusy !== null}
+              onClick={async () => {
+                setPdpaBusy('delete')
+                setError(null)
+                try {
+                  await deleteMyAccount(token)
+                  setDeleteConfirmOpen(false)
+                  window.location.reload()
+                } catch (caught) {
+                  setError(messageOf(caught))
+                  setPdpaBusy(null)
+                }
+              }}
+              className="flex h-11 flex-1 items-center justify-center rounded-2xl bg-rose-600 text-[13px] font-extrabold text-white disabled:opacity-60"
+            >
+              {pdpaBusy === 'delete' ? 'กำลังลบ…' : 'ยืนยันลบ'}
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
+
     {scannerOpen && (
       <QrScanner
         announcements={notices.map((item) => item.text)}

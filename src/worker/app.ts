@@ -49,7 +49,6 @@ type AppContext = {
 type Authenticate = (request: Request, env: Env) => Promise<AttendanceUser | null>
 
 const HISTORY_LIMIT = 200
-const punchRateLimits = new Map<string, number>()
 const NOTE_LIMIT = 200
 const WORK_START_DEFAULT = '09:00'
 const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/
@@ -956,15 +955,25 @@ export function createApp(authenticate: Authenticate = currentUser) {
     const start = Date.now()
     const user = c.get('user')
     const db = c.get('db')
-    // Simple per-user rate limit to reduce abuse.
-    const rateKey = `${user?.id ?? 'anon'}:${Math.floor(Date.now() / 60_000)}`
-    const currentCount = (punchRateLimits.get(rateKey) ?? 0) + 1
-    if (currentCount > 20) {
+    // Durable per-user rate limit (works across Worker instances).
+    const minuteBucket = Math.floor(Date.now() / 60_000)
+    const rateKey = `punch:${user?.id ?? 'anon'}:${minuteBucket}`
+    const existing = await db
+      .prepare('SELECT count FROM rate_limits WHERE key = ?')
+      .bind(rateKey)
+      .first<{ count: number }>()
+    const currentCount = (existing?.count ?? 0) + 1
+    if (currentCount > 60) {
       return c.json({ error: 'คำขอมากเกินไป กรุณารอสักครู่' }, 429)
     }
-    punchRateLimits.set(rateKey, currentCount)
-    // Keep the map small.
-    if (punchRateLimits.size > 10_000) punchRateLimits.clear()
+    await db
+      .prepare(
+        'INSERT INTO rate_limits (key, count, window_start) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET count = excluded.count',
+      )
+      .bind(rateKey, currentCount, minuteBucket * 60_000)
+      .run()
+    // Best-effort cleanup of old buckets.
+    await db.prepare('DELETE FROM rate_limits WHERE window_start < ?').bind((minuteBucket - 5) * 60_000).run()
     console.log(
       JSON.stringify({
         level: 'info',

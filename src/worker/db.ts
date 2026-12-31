@@ -160,6 +160,12 @@ const schema = [
     kind TEXT NOT NULL,
     payload TEXT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS rate_limits (
+    key TEXT PRIMARY KEY,
+    count INTEGER NOT NULL,
+    window_start INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS rate_limits_window ON rate_limits(window_start)`,
   `CREATE INDEX IF NOT EXISTS backups_created ON backups(created_at DESC)`,
 ]
 
