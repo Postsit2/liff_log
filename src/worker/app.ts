@@ -1332,6 +1332,10 @@ export function createApp(authenticate: Authenticate = currentUser) {
       .run()
     await upsertEmployee(db, user.id, user.name, user.picture)
     await insertAudit(db, user.id, 'leave_requested', `${body.day}`)
+    await sendTelegramIfEnabled(
+      c.env,
+      `มีคำขอลาใหม่: ${user.name ?? user.id} วันที่ ${body.day}${reason ? ` เหตุผล: ${reason}` : ''}`,
+    )
     return c.json({ ok: true })
   })
 
@@ -1434,6 +1438,10 @@ export function createApp(authenticate: Authenticate = currentUser) {
       .run()
     await upsertEmployee(db, user.id, user.name, user.picture)
     await insertAudit(db, user.id, 'correction_requested', `${day} ${body.kind}@${body.at}`)
+    await sendTelegramIfEnabled(
+      c.env,
+      `มีคำขอแก้เวลาใหม่: ${user.name ?? user.id} วันที่ ${day} (${body.kind === 'in' ? 'เข้างาน' : 'ออกงาน'})`,
+    )
     return c.json({ ok: true }, 201)
   })
 
@@ -2482,6 +2490,14 @@ export function createApp(authenticate: Authenticate = currentUser) {
         .run()
     }
     await insertAudit(db, user.id, `leave_${status}`, `${row.owner_sub} ${row.day}`)
+    // Notify the requester about the decision.
+    const leaveStatusText = body.approve ? 'อนุมัติแล้ว' : 'ไม่ได้รับการอนุมัติ'
+    const leaveNoteText = !body.approve && note ? ` เหตุผล: ${note}` : ''
+    await sendLinePush(
+      c.env,
+      row.owner_sub,
+      `คำขอลาวันที่ ${row.day} ${leaveStatusText}${leaveNoteText}`,
+    )
     return c.json({ ok: true })
   })
 
@@ -2602,6 +2618,14 @@ export function createApp(authenticate: Authenticate = currentUser) {
       user.id,
       `correction_${status}`,
       `${row.owner_sub} ${row.day} ${row.kind}@${row.at}`.slice(0, 500),
+    )
+    // Notify the requester about the decision.
+    const corrStatusText = body.approve ? 'อนุมัติแล้ว' : 'ไม่ได้รับการอนุมัติ'
+    const corrNoteText = !body.approve && note ? ` เหตุผล: ${note}` : ''
+    await sendLinePush(
+      c.env,
+      row.owner_sub,
+      `คำขอแก้เวลาวันที่ ${row.day} ${corrStatusText}${corrNoteText}`,
     )
     return c.json({ ok: true })
   })
@@ -3141,6 +3165,21 @@ async function sendTelegramMessage(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ chat_id: chatId, text }),
+    })
+  } catch {
+    // Ignore delivery failures.
+  }
+}
+
+/** Sends a LINE push message to a single user. Silently ignores failures. */
+async function sendLinePush(env: Env, to: string, text: string): Promise<void> {
+  const token = env.LINE_CHANNEL_ACCESS_TOKEN
+  if (!token || !to) return
+  try {
+    await fetch('https://api.line.me/v2/bot/message/push', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ to, messages: [{ type: 'text', text }] }),
     })
   } catch {
     // Ignore delivery failures.
