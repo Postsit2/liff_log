@@ -2711,8 +2711,10 @@ export function createApp(authenticate: Authenticate = currentUser) {
     const db = c.get('db')
     await setSetting(db, 'telegram_enabled', String(record.enabled))
     await setSetting(db, 'telegram_chat_id', record.chatId.trim())
-    if (typeof record.botToken === 'string' && record.botToken.trim())
-      await setSetting(db, 'telegram_bot_token', record.botToken.trim())
+    if (typeof record.botToken === 'string' && record.botToken.trim()) {
+      const encrypted = await encryptTelegramToken(c.env, record.botToken.trim())
+      await setSetting(db, 'telegram_bot_token', encrypted)
+    }
     return c.json({ ok: true })
   })
 
@@ -2722,7 +2724,8 @@ export function createApp(authenticate: Authenticate = currentUser) {
     const db = c.get('db')
     const enabled = await getSetting(db, 'telegram_enabled')
     const chatId = await getSetting(db, 'telegram_chat_id')
-    const botToken = await getSetting(db, 'telegram_bot_token')
+    const storedToken = await getSetting(db, 'telegram_bot_token')
+    const botToken = await decryptTelegramToken(c.env, storedToken)
     if (enabled !== 'true' || !chatId || !botToken)
       return c.json({ error: 'ยังไม่ได้ตั้งค่า Telegram' }, 400)
     try {
@@ -2855,12 +2858,83 @@ export async function runDailyNotify(env: Env): Promise<void> {
   await insertAudit(db, recipients[0] ?? 'system', 'daily_notify_auto', today)
 }
 
+function telegramSecret(env: Env): string | null {
+  return env.TELEGRAM_ENCRYPTION_KEY || env.LINE_CHANNEL_ACCESS_TOKEN || null
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = ''
+  for (const byte of bytes) binary += String.fromCharCode(byte)
+  return btoa(binary)
+}
+
+function base64ToBytes(value: string): Uint8Array {
+  const binary = atob(value)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+  return bytes
+}
+
+async function telegramCryptoKey(env: Env): Promise<CryptoKey | null> {
+  const secret = telegramSecret(env)
+  if (!secret) return null
+  const material = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    'PBKDF2',
+    false,
+    ['deriveKey'],
+  )
+  return crypto.subtle.deriveKey(
+    {
+      name: 'PBKDF2',
+      salt: new TextEncoder().encode('telegram-bot-token'),
+      iterations: 100_000,
+      hash: 'SHA-256',
+    },
+    material,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt'],
+  )
+}
+
+async function encryptTelegramToken(env: Env, token: string): Promise<string> {
+  const key = await telegramCryptoKey(env)
+  if (!key) return token
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  const encrypted = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv },
+    key,
+    new TextEncoder().encode(token),
+  )
+  return `enc:v1:${bytesToBase64(iv)}:${bytesToBase64(new Uint8Array(encrypted))}`
+}
+
+async function decryptTelegramToken(env: Env, value: string | null): Promise<string | null> {
+  if (!value) return null
+  if (!value.startsWith('enc:v1:')) return value
+  const key = await telegramCryptoKey(env)
+  if (!key) return null
+  const parts = value.split(':')
+  if (parts.length !== 4) return null
+  try {
+    const iv = base64ToBytes(parts[2])
+    const encrypted = base64ToBytes(parts[3])
+    const decrypted = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, encrypted)
+    return new TextDecoder().decode(decrypted)
+  } catch {
+    return null
+  }
+}
+
 async function sendTelegramIfEnabled(env: Env, text: string): Promise<void> {
   if (!env.DB) return
   try {
     const enabled = await getSetting(env.DB, 'telegram_enabled')
     if (enabled !== 'true') return
-    const botToken = await getSetting(env.DB, 'telegram_bot_token')
+    const storedToken = await getSetting(env.DB, 'telegram_bot_token')
+    const botToken = await decryptTelegramToken(env, storedToken)
     const chatId = await getSetting(env.DB, 'telegram_chat_id')
     if (!botToken || !chatId) return
     await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
