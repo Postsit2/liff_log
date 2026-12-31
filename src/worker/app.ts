@@ -37,6 +37,7 @@ import {
   summarizeDays,
   upsertEmployee,
   getSchemaVersion,
+  checkRateLimit,
   type AttendanceRow,
   type EmployeeRow,
 } from './db'
@@ -961,22 +962,9 @@ export function createApp(authenticate: Authenticate = currentUser) {
     const user = c.get('user')
     const db = c.get('db')
     // Durable per-user rate limit (works across Worker instances).
-    const minuteBucket = Math.floor(Date.now() / 60_000)
-    const rateKey = `punch:${user?.id ?? 'anon'}:${minuteBucket}`
-    const existing = await db
-      .prepare('SELECT count FROM rate_limits WHERE key = ?')
-      .bind(rateKey)
-      .first<{ count: number }>()
-    const currentCount = (existing?.count ?? 0) + 1
-    if (currentCount > 20) {
+    if (!(await checkRateLimit(db, `punch:${user?.id ?? 'anon'}`, 20))) {
       return c.json({ error: 'คำขอมากเกินไป กรุณารอสักครู่' }, 429)
     }
-    await db
-      .prepare(
-        'INSERT INTO rate_limits (key, count, window_start) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET count = excluded.count',
-      )
-      .bind(rateKey, currentCount, minuteBucket * 60_000)
-      .run()
     console.log(
       JSON.stringify({
         level: 'info',
@@ -2811,26 +2799,13 @@ export function createApp(authenticate: Authenticate = currentUser) {
     await ensureSchema(db)
 
     // Basic per-IP rate limiting.
-    const minuteBucket = Math.floor(Date.now() / 60_000)
     const ip =
       c.req.header('CF-Connecting-IP') ||
       c.req.header('X-Forwarded-For')?.split(',')[0]?.trim() ||
       'unknown'
-    const rateKey = `telegram_webhook:${ip}:${minuteBucket}`
-    const existing = await db
-      .prepare('SELECT count FROM rate_limits WHERE key = ?')
-      .bind(rateKey)
-      .first<{ count: number }>()
-    const currentCount = (existing?.count ?? 0) + 1
-    if (currentCount > 30) {
+    if (!(await checkRateLimit(db, `telegram_webhook:${ip}`, 30))) {
       return c.json({ ok: false, error: 'too many requests' }, 429)
     }
-    await db
-      .prepare(
-        'INSERT INTO rate_limits (key, count, window_start) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET count = excluded.count',
-      )
-      .bind(rateKey, currentCount, minuteBucket * 60_000)
-      .run()
 
     const secret = await getSetting(db, 'telegram_webhook_secret')
     if (!secret) return c.json({ ok: false, error: 'webhook not configured' }, 401)
@@ -2965,15 +2940,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
     } else {
       reply = 'ไม่รู้จักคำสั่ง พิมพ์ /help เพื่อดูคำสั่ง'
     }
-    try {
-      await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chat_id: chatId, text: reply }),
-      })
-    } catch {
-      // Ignore delivery failures.
-    }
+    await sendTelegramMessage(botToken, chatId, reply)
     return c.json({ ok: true })
   })
 
@@ -3161,6 +3128,22 @@ async function decryptTelegramToken(env: Env, value: string | null): Promise<str
     return new TextDecoder().decode(decrypted)
   } catch {
     return null
+  }
+}
+
+async function sendTelegramMessage(
+  botToken: string,
+  chatId: string | number,
+  text: string,
+): Promise<void> {
+  try {
+    await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: chatId, text }),
+    })
+  } catch {
+    // Ignore delivery failures.
   }
 }
 

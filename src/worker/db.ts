@@ -211,6 +211,28 @@ export function ensureSchema(db: D1Database): Promise<void> {
   return pending
 }
 
+export async function checkRateLimit(
+  db: D1Database,
+  key: string,
+  limit: number,
+): Promise<boolean> {
+  const minuteBucket = Math.floor(Date.now() / 60_000)
+  const fullKey = `${key}:${minuteBucket}`
+  const existing = await db
+    .prepare('SELECT count FROM rate_limits WHERE key = ?')
+    .bind(fullKey)
+    .first<{ count: number }>()
+  const current = (existing?.count ?? 0) + 1
+  if (current > limit) return false
+  await db
+    .prepare(
+      'INSERT INTO rate_limits (key, count, window_start) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET count = excluded.count',
+    )
+    .bind(fullKey, current, minuteBucket * 60_000)
+    .run()
+  return true
+}
+
 export async function getSchemaVersion(db: D1Database): Promise<string | null> {
   try {
     const row = await db
