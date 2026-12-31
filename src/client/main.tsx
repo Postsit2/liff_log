@@ -33,6 +33,9 @@ async function render() {
   } else if (path.endsWith('/qr')) {
     const { QrDisplayApp } = await import('./QrDisplayApp')
     root.render(<QrDisplayApp />)
+  } else if (path.endsWith('/summary')) {
+    const { SummaryApp } = await import('./SummaryApp')
+    root.render(<SummaryApp />)
   } else {
     const { App } = await import('./App')
     root.render(<App />)

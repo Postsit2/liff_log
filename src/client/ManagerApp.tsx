@@ -1667,6 +1667,12 @@ export function ManagerApp() {
               <span className="ml-1 text-slate-300">· v{APP_VERSION}</span>
             </p>
           </div>
+          <a
+            href="/summary"
+            className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11.5px] font-bold text-slate-600 transition hover:bg-slate-50"
+          >
+            สรุปรายละเอียด
+          </a>
           {report?.mode === 'preview' && (
             <span className="rounded-full bg-amber-50 px-2.5 py-1 text-[10.5px] font-bold text-amber-600">
               โหมดทดลอง · ข้อมูลตัวอย่าง
