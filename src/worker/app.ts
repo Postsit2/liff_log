@@ -1182,6 +1182,39 @@ export function createApp(authenticate: Authenticate = currentUser) {
       .run()
     await upsertEmployee(db, user.id, user.name, user.picture)
     await insertAudit(db, user.id, `punch_${parsed.kind}`, photoKey)
+    // Notify managers when an employee checks in late.
+    if (parsed.kind === 'in') {
+      try {
+        const employee = await db
+          .prepare('SELECT shift FROM employees WHERE owner_sub = ?')
+          .bind(user.id)
+          .first<{ shift: string | null }>()
+        const savedStart = await getSetting(db, WORK_START_KEY)
+        const savedShifts = await getSetting(db, 'shift_configs')
+        const candidate = savedStart ?? c.env.WORK_START_TIME ?? WORK_START_DEFAULT
+        const workStart = TIME_PATTERN.test(candidate) ? candidate : WORK_START_DEFAULT
+        let overrides: ShiftOverrides = {}
+        if (savedShifts) {
+          try {
+            overrides = JSON.parse(savedShifts)
+          } catch {
+            overrides = {}
+          }
+        }
+        const cfg = resolveShiftConfig(employee?.shift ?? null, workStart, overrides)
+        if (
+          cfg.hasSchedule &&
+          bangkokMinutes(now) > parseTime(cfg.start) + cfg.late
+        ) {
+          await sendTelegramIfEnabled(
+            c.env,
+            `${user.name ?? user.id} ลงเวลาเข้างานสาย (${new Date(now + BANGKOK_OFFSET).toISOString().slice(11, 16)})`,
+          )
+        }
+      } catch {
+        // Ignore notification failures.
+      }
+    }
     // A QR token is single use: consume it so the manager screen rotates
     // to a fresh code right after a successful scan.
     if (parsed.qrToken)
