@@ -60,6 +60,10 @@ import {
   getQrDisplayLink,
   resetQrDisplayLink,
   setMemberLeave,
+  getTelegramSettings,
+  saveTelegramSettings,
+  testTelegramSettings,
+  type TelegramSettings,
 } from './lib/api'
 import {
   clockTime,
@@ -1165,6 +1169,12 @@ export function ManagerApp() {
   const [corrections, setCorrections] = useState<CorrectionRequest[]>([])
   const [savingLock, setSavingLock] = useState(false)
   const [managerIds, setManagerIds] = useState<string[]>([])
+  const [telegramEnabled, setTelegramEnabled] = useState(false)
+  const [telegramChatId, setTelegramChatId] = useState('')
+  const [telegramBotToken, setTelegramBotToken] = useState('')
+  const [telegramHasToken, setTelegramHasToken] = useState(false)
+  const [savingTelegram, setSavingTelegram] = useState(false)
+  const [telegramMessage, setTelegramMessage] = useState<string | null>(null)
   const [viewerIds, setViewerIds] = useState<string[]>([])
   const [dashboardIds, setDashboardIds] = useState<string[]>([])
   const [managerEnvCount, setManagerEnvCount] = useState(0)
@@ -1256,6 +1266,14 @@ export function ManagerApp() {
           setViewerIds(access.viewerIds ?? [])
           setDashboardIds(access.dashboardIds ?? [])
           setManagerEnvCount(access.envCount)
+        } catch {
+          // ignore
+        }
+        try {
+          const telegram = await getTelegramSettings(token)
+          setTelegramEnabled(telegram.enabled)
+          setTelegramChatId(telegram.chatId)
+          setTelegramHasToken(telegram.hasToken)
         } catch {
           // ignore
         }
@@ -1481,6 +1499,38 @@ export function ManagerApp() {
     if (!ids.length) return
     void savePermissions(managerIds, viewerIds, [...new Set([...dashboardIds, ...ids])])
   }, [dashboardInput, managerIds, viewerIds, dashboardIds, savePermissions])
+
+  const saveTelegram = useCallback(async () => {
+    if (savingTelegram) return
+    setSavingTelegram(true)
+    setTelegramMessage(null)
+    setError(null)
+    try {
+      await saveTelegramSettings(token, {
+        enabled: telegramEnabled,
+        chatId: telegramChatId,
+        botToken: telegramBotToken || undefined,
+      })
+      if (telegramBotToken) setTelegramHasToken(true)
+      setTelegramBotToken('')
+      setTelegramMessage('บันทึกการตั้งค่า Telegram แล้ว')
+    } catch (caught) {
+      setError(messageOf(caught))
+    } finally {
+      setSavingTelegram(false)
+    }
+  }, [savingTelegram, token, telegramEnabled, telegramChatId, telegramBotToken])
+
+  const testTelegram = useCallback(async () => {
+    setTelegramMessage(null)
+    setError(null)
+    try {
+      await testTelegramSettings(token)
+      setTelegramMessage('ส่งข้อความทดสอบไปยัง Telegram แล้ว')
+    } catch (caught) {
+      setError(messageOf(caught))
+    }
+  }, [token])
 
   const openEditRecord = useCallback((record: AttendanceRecord) => {
     setEditingRecord(record)
@@ -2010,6 +2060,67 @@ export function ManagerApp() {
                   void savePermissions(managerIds, viewerIds, dashboardIds.filter((item) => item !== id))
                 }
               />
+            )}
+
+            {session?.canManage && (
+              <section className="mt-3 rounded-[26px] border border-white bg-white/90 p-4 shadow-[0_20px_50px_-44px_rgba(15,23,42,0.4)]">
+                <h2 className="text-[13px] font-extrabold text-slate-800">การแจ้งเตือนผ่าน Telegram</h2>
+                <p className="mt-1 text-[11px] font-medium text-slate-400">
+                  เก็บการเข้าสู่ระบบด้วย LINE ไว้เหมือนเดิม แต่ส่งข้อความหลังบ้าน (สรุปประจำวัน/แจ้งเตือนข้อผิดพลาด) ไปยัง Telegram ได้
+                </p>
+                <label className="mt-3 flex items-center gap-2 text-[12px] font-semibold text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={telegramEnabled}
+                    onChange={(event) => setTelegramEnabled(event.target.checked)}
+                    className="size-4"
+                  />
+                  เปิดใช้งาน Telegram
+                </label>
+                <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                  <label className="block">
+                    <span className="text-[11px] font-bold text-slate-500">Chat ID</span>
+                    <input
+                      value={telegramChatId}
+                      onChange={(event) => setTelegramChatId(event.target.value)}
+                      placeholder="-1001234567890"
+                      className="mt-1 h-9 w-full rounded-xl border border-slate-200 px-3 text-[12px]"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="text-[11px] font-bold text-slate-500">
+                      Bot token {telegramHasToken ? '(มีอยู่แล้ว)' : ''}
+                    </span>
+                    <input
+                      type="password"
+                      value={telegramBotToken}
+                      onChange={(event) => setTelegramBotToken(event.target.value)}
+                      placeholder={telegramHasToken ? 'เว้นว่างเพื่อเก็บค่าเดิม' : '123456:ABC...'}
+                      className="mt-1 h-9 w-full rounded-xl border border-slate-200 px-3 text-[12px]"
+                    />
+                  </label>
+                </div>
+                {telegramMessage && (
+                  <p className="mt-2 text-[11.5px] font-semibold text-emerald-600">{telegramMessage}</p>
+                )}
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={savingTelegram}
+                    onClick={() => void saveTelegram()}
+                    className="h-9 rounded-xl bg-[#06C755] px-3 text-[11.5px] font-bold text-white transition hover:bg-[#05b34c] disabled:opacity-60"
+                  >
+                    {savingTelegram ? 'กำลังบันทึก…' : 'บันทึก'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void testTelegram()}
+                    className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-[11.5px] font-bold text-slate-700 transition hover:bg-slate-50"
+                  >
+                    ทดสอบส่งข้อความ
+                  </button>
+                </div>
+              </section>
             )}
 
             <section className="mt-3 overflow-hidden rounded-[26px] border border-white bg-white/90 shadow-[0_24px_55px_-46px_rgba(15,23,42,0.45)]">

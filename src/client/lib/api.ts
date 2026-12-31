@@ -599,6 +599,34 @@ export async function getTodayColleagues(token: string | null): Promise<Colleagu
   return body.colleagues
 }
 
+export type TelegramSettings = {
+  enabled: boolean
+  chatId: string
+  hasToken: boolean
+}
+
+export async function getTelegramSettings(token: string | null): Promise<TelegramSettings> {
+  const response = await fetch('/api/settings/telegram', request(token))
+  return readJson<TelegramSettings>(response)
+}
+
+export async function saveTelegramSettings(
+  token: string | null,
+  settings: { enabled: boolean; chatId: string; botToken?: string },
+): Promise<void> {
+  const response = await fetch('/api/settings/telegram', request(token, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(settings),
+  }))
+  await readJson<{ ok: boolean }>(response)
+}
+
+export async function testTelegramSettings(token: string | null): Promise<void> {
+  const response = await fetch('/api/settings/telegram/test', request(token, { method: 'POST' }))
+  await readJson<{ ok: boolean }>(response)
+}
+
 export async function notifyDaily(token: string | null): Promise<void> {
   const response = await fetch('/api/team/notify-daily', request(token, { method: 'POST' }))
   await readJson<{ ok: boolean }>(response)

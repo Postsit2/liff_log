@@ -2683,6 +2683,61 @@ export function createApp(authenticate: Authenticate = currentUser) {
     return c.json({ ok: true })
   })
 
+  /* --------------------------- telegram settings --------------------------- */
+
+  app.get('/api/settings/telegram', async (c) => {
+    const denied = await guard(c, authenticate, 'admin')
+    if (denied) return denied
+    const db = c.get('db')
+    const enabled = await getSetting(db, 'telegram_enabled')
+    const chatId = await getSetting(db, 'telegram_chat_id')
+    const botToken = await getSetting(db, 'telegram_bot_token')
+    return c.json({ enabled: enabled === 'true', chatId: chatId ?? '', hasToken: Boolean(botToken) })
+  })
+
+  app.put('/api/settings/telegram', async (c) => {
+    const denied = await guard(c, authenticate, 'admin')
+    if (denied) return denied
+    const body: unknown = await c.req.json().catch(() => null)
+    if (!body || typeof body !== 'object' || Array.isArray(body))
+      return c.json({ error: 'ข้อมูลไม่ถูกต้อง' }, 400)
+    const record = body as Record<string, unknown>
+    if (typeof record.enabled !== 'boolean')
+      return c.json({ error: 'ข้อมูลไม่ถูกต้อง' }, 400)
+    if (typeof record.chatId !== 'string')
+      return c.json({ error: 'ข้อมูลไม่ถูกต้อง' }, 400)
+    if (record.botToken !== undefined && typeof record.botToken !== 'string')
+      return c.json({ error: 'ข้อมูลไม่ถูกต้อง' }, 400)
+    const db = c.get('db')
+    await setSetting(db, 'telegram_enabled', String(record.enabled))
+    await setSetting(db, 'telegram_chat_id', record.chatId.trim())
+    if (typeof record.botToken === 'string' && record.botToken.trim())
+      await setSetting(db, 'telegram_bot_token', record.botToken.trim())
+    return c.json({ ok: true })
+  })
+
+  app.post('/api/settings/telegram/test', async (c) => {
+    const denied = await guard(c, authenticate, 'admin')
+    if (denied) return denied
+    const db = c.get('db')
+    const enabled = await getSetting(db, 'telegram_enabled')
+    const chatId = await getSetting(db, 'telegram_chat_id')
+    const botToken = await getSetting(db, 'telegram_bot_token')
+    if (enabled !== 'true' || !chatId || !botToken)
+      return c.json({ error: 'ยังไม่ได้ตั้งค่า Telegram' }, 400)
+    try {
+      const response = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chat_id: chatId, text: 'ทดสอบการแจ้งเตือนจากระบบลงเวลา' }),
+      })
+      if (!response.ok) return c.json({ error: 'ส่งข้อความไม่สำเร็จ' }, 502)
+    } catch {
+      return c.json({ error: 'เชื่อมต่อ Telegram ไม่ได้' }, 502)
+    }
+    return c.json({ ok: true })
+  })
+
   app.notFound((c) =>
     c.req.path === '/api' || c.req.path.startsWith('/api/')
       ? c.json({ error: 'Endpoint not found.' }, 404)
@@ -2762,6 +2817,7 @@ export async function notifyErrorAlert(
       }
     }),
   )
+  await sendTelegramIfEnabled(env, text)
 }
 
 export async function runDailyNotify(env: Env): Promise<void> {
@@ -2795,7 +2851,26 @@ export async function runDailyNotify(env: Env): Promise<void> {
       // Ignore individual delivery failures.
     }
   }
+  await sendTelegramIfEnabled(env, text)
   await insertAudit(db, recipients[0] ?? 'system', 'daily_notify_auto', today)
+}
+
+async function sendTelegramIfEnabled(env: Env, text: string): Promise<void> {
+  if (!env.DB) return
+  try {
+    const enabled = await getSetting(env.DB, 'telegram_enabled')
+    if (enabled !== 'true') return
+    const botToken = await getSetting(env.DB, 'telegram_bot_token')
+    const chatId = await getSetting(env.DB, 'telegram_chat_id')
+    if (!botToken || !chatId) return
+    await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: chatId, text }),
+    })
+  } catch {
+    // Ignore Telegram delivery failures.
+  }
 }
 
 export async function runDailyBackup(env: Env): Promise<void> {
