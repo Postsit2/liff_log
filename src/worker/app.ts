@@ -2805,6 +2805,8 @@ export function createApp(authenticate: Authenticate = currentUser) {
       reply =
         'คำสั่งที่ใช้ได้:\n' +
         '/today - สรุปวันนี้\n' +
+        '/qr - ลิงก์แสดง QR ลงเวลา\n' +
+        '/qrreset - สร้างลิงก์ QR ใหม่\n' +
         '/health - สถานะระบบ\n' +
         '/announcements - ดูประกาศ\n' +
         '/announce <ข้อความ> - เพิ่มประกาศ\n' +
@@ -2818,6 +2820,21 @@ export function createApp(authenticate: Authenticate = currentUser) {
       const late = report.members.filter((member) => member.status === 'late')
       const absent = report.members.filter((member) => member.status === 'absent')
       reply = `สรุป ${today}\nมาสาย ${late.length} คน\nขาด ${absent.length} คน`
+    } else if (command === '/qr') {
+      let key = await getSetting(db, QR_DISPLAY_KEY_KEY)
+      if (!key) {
+        key = crypto.randomUUID().replace(/-/g, '') + crypto.randomUUID().replace(/-/g, '')
+        await setSetting(db, QR_DISPLAY_KEY_KEY, key)
+        await insertAudit(db, 'telegram', 'qr_link_created', null)
+      }
+      const url = `${new URL(c.req.url).origin}/qr?key=${key}`
+      reply = `ลิงก์แสดง QR ลงเวลา:\n${url}`
+    } else if (command === '/qrreset') {
+      const key = crypto.randomUUID().replace(/-/g, '') + crypto.randomUUID().replace(/-/g, '')
+      await setSetting(db, QR_DISPLAY_KEY_KEY, key)
+      await insertAudit(db, 'telegram', 'qr_link_reset', null)
+      const url = `${new URL(c.req.url).origin}/qr?key=${key}`
+      reply = `สร้างลิงก์ QR ใหม่แล้ว:\n${url}`
     } else if (command === '/announcements') {
       const items = await readAnnouncements(db)
       if (items.length === 0) reply = 'ยังไม่มีประกาศ'
