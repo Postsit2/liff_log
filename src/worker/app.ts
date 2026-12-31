@@ -2874,6 +2874,9 @@ export function createApp(authenticate: Authenticate = currentUser) {
         '/announce <ข้อความ> - เพิ่มประกาศ\n' +
         '/editannounce <id> <ข้อความ> - แก้ไขประกาศ\n' +
         '/delannounce <id> - ลบประกาศ\n' +
+        '/requests - ดูคำขอลารอพิจารณา\n' +
+        '/approve <L|C> <id> [เหตุผล] - อนุมัติคำขอ (L=ลา C=แก้เวลา)\n' +
+        '/reject <L|C> <id> [เหตุผล] - ปฏิเสธคำขอ\n' +
         '/help - แสดงคำสั่ง'
     } else if (command === '/health') {
       reply = `ระบบปกติ (${today})`
@@ -2959,6 +2962,155 @@ export function createApp(authenticate: Authenticate = currentUser) {
           await setSetting(db, QR_ANNOUNCEMENTS_KEY, JSON.stringify(next))
           await insertAudit(db, 'telegram', 'qr_announcements_changed', null)
           reply = 'ลบประกาศแล้ว'
+        }
+      }
+    } else if (command === '/requests') {
+      const leaveRows = await db
+        .prepare(
+          `SELECT lr.id, lr.owner_sub, lr.day, lr.reason, e.name
+           FROM leave_requests lr LEFT JOIN employees e ON e.owner_sub = lr.owner_sub
+           WHERE lr.status = 'pending' ORDER BY lr.created_at DESC LIMIT 20`,
+        )
+        .all<{ id: string; owner_sub: string; day: string; reason: string | null; name: string | null }>()
+      const corrRows = await db
+        .prepare(
+          `SELECT cr.id, cr.owner_sub, cr.day, cr.kind, cr.at, cr.reason, e.name
+           FROM correction_requests cr LEFT JOIN employees e ON e.owner_sub = cr.owner_sub
+           WHERE cr.status = 'pending' ORDER BY cr.created_at DESC LIMIT 20`,
+        )
+        .all<{ id: string; owner_sub: string; day: string; kind: string; at: number; reason: string; name: string | null }>()
+      const lines: string[] = []
+      if (leaveRows.results.length > 0) {
+        lines.push('คำขอลา:')
+        for (const r of leaveRows.results) {
+          lines.push(`L:${r.id.slice(0, 8)} ${r.name ?? r.owner_sub} · ${r.day}${r.reason ? ' · ' + r.reason : ''}`)
+        }
+      }
+      if (corrRows.results.length > 0) {
+        lines.push('คำขอแก้เวลา:')
+        for (const r of corrRows.results) {
+          const d = new Date(r.at)
+          const timeStr = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+          lines.push(
+            `C:${r.id.slice(0, 8)} ${r.name ?? r.owner_sub} · ${r.day} ${r.kind === 'in' ? 'เข้า' : 'ออก'} ${timeStr}${r.reason ? ' · ' + r.reason : ''}`,
+          )
+        }
+      }
+      reply = lines.length > 0 ? lines.join('\n') : 'ไม่มีคำขอลารอพิจารณา'
+    } else if (command === '/approve' || command === '/reject') {
+      const typeToken = (parts[1] || '').toUpperCase()
+      const idPrefix = parts[2] || ''
+      const note = parts.slice(3).join(' ').trim() || null
+      const approve = command === '/approve'
+      if ((typeToken !== 'L' && typeToken !== 'C') || !idPrefix) {
+        reply = 'ใช้: /approve <L|C> <id> หรือ /reject <L|C> <id> [เหตุผล]'
+      } else if (typeToken === 'L') {
+        const rows = await db
+          .prepare("SELECT id, owner_sub, day, status FROM leave_requests WHERE status = 'pending'")
+          .all<{ id: string; owner_sub: string; day: string; status: string }>()
+        const matches = rows.results.filter((r) => r.id === idPrefix || r.id.startsWith(idPrefix))
+        if (matches.length === 0) {
+          reply = 'ไม่พบคำขอลาที่รอพิจารณา'
+        } else if (matches.length > 1) {
+          reply = 'พบหลายคำขอ โปรดใช้ id เต็ม'
+        } else {
+          const row = matches[0]
+          if (await monthIsLocked(db, row.day.slice(0, 7))) {
+            reply = 'เดือนนี้ถูกล็อกแล้ว ไม่สามารถตัดสินได้'
+          } else {
+            const status = approve ? 'approved' : 'rejected'
+            await db
+              .prepare(
+                'UPDATE leave_requests SET status = ?, decided_by = ?, decided_at = ?, decision_note = ? WHERE id = ?',
+              )
+              .bind(status, 'telegram', Date.now(), note, row.id)
+              .run()
+            if (approve) {
+              await db
+                .prepare('INSERT OR REPLACE INTO leaves (owner_sub, day, created_at) VALUES (?, ?, ?)')
+                .bind(row.owner_sub, row.day, Date.now())
+                .run()
+            }
+            await insertAudit(db, 'telegram', `leave_${status}`, `${row.owner_sub} ${row.day}`)
+            const leaveStatusText = approve ? 'อนุมัติแล้ว' : 'ไม่ได้รับการอนุมัติ'
+            const leaveNoteText = !approve && note ? ` เหตุผล: ${note}` : ''
+            await sendLinePush(c.env, row.owner_sub, `คำขอลาวันที่ ${row.day} ${leaveStatusText}${leaveNoteText}`)
+            reply = approve ? 'อนุมัติคำขอลาแล้ว' : 'ปฏิเสธคำขอลาแล้ว'
+          }
+        }
+      } else {
+        const rows = await db
+          .prepare(
+            "SELECT id, owner_sub, record_id, day, kind, at, note, reason, status FROM correction_requests WHERE status = 'pending'",
+          )
+          .all<{
+            id: string
+            owner_sub: string
+            record_id: string | null
+            day: string
+            kind: string
+            at: number
+            note: string | null
+            reason: string
+            status: string
+          }>()
+        const matches = rows.results.filter((r) => r.id === idPrefix || r.id.startsWith(idPrefix))
+        if (matches.length === 0) {
+          reply = 'ไม่พบคำขอแก้เวลาที่รอพิจารณา'
+        } else if (matches.length > 1) {
+          reply = 'พบหลายคำขอ โปรดใช้ id เต็ม'
+        } else {
+          const row = matches[0]
+          const targetDay = dayKeyOf(row.at)
+          if (
+            (await monthIsLocked(db, row.day.slice(0, 7))) ||
+            (await monthIsLocked(db, targetDay.slice(0, 7)))
+          ) {
+            reply = 'เดือนนี้ถูกล็อกแล้ว ไม่สามารถตัดสินได้'
+          } else {
+            if (approve) {
+              if (row.record_id) {
+                const existing = await db
+                  .prepare('SELECT id, owner_sub FROM attendance WHERE id = ?')
+                  .bind(row.record_id)
+                  .first<{ id: string; owner_sub: string }>()
+                if (!existing || existing.owner_sub !== row.owner_sub) {
+                  reply = 'รายการลงเวลาที่ขอนี้ชี้ไปไม่มีอยู่แล้ว'
+                } else {
+                  await db
+                    .prepare('UPDATE attendance SET kind = ?, at = ?, day = ?, note = ? WHERE id = ?')
+                    .bind(row.kind, row.at, targetDay, row.note, row.record_id)
+                    .run()
+                }
+              } else {
+                await db
+                  .prepare(
+                    'INSERT INTO attendance (id, owner_sub, kind, at, day, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                  )
+                  .bind(crypto.randomUUID(), row.owner_sub, row.kind, row.at, targetDay, row.note, Date.now())
+                  .run()
+              }
+            }
+            if (!reply) {
+              const status = approve ? 'approved' : 'rejected'
+              await db
+                .prepare(
+                  'UPDATE correction_requests SET status = ?, decided_by = ?, decided_at = ?, decision_note = ? WHERE id = ?',
+                )
+                .bind(status, 'telegram', Date.now(), note, row.id)
+                .run()
+              await insertAudit(
+                db,
+                'telegram',
+                `correction_${status}`,
+                `${row.owner_sub} ${row.day} ${row.kind}@${row.at}`.slice(0, 500),
+              )
+              const corrStatusText = approve ? 'อนุมัติแล้ว' : 'ไม่ได้รับการอนุมัติ'
+              const corrNoteText = !approve && note ? ` เหตุผล: ${note}` : ''
+              await sendLinePush(c.env, row.owner_sub, `คำขอแก้เวลาวันที่ ${row.day} ${corrStatusText}${corrNoteText}`)
+              reply = approve ? 'อนุมัติคำขอแก้เวลาแล้ว' : 'ปฏิเสธคำขอแก้เวลาแล้ว'
+            }
+          }
         }
       }
     } else {
