@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Clock,
   Coffee,
+  FileText,
   Loader2,
   LogIn,
   LogOut,
@@ -1382,8 +1383,8 @@ export function App() {
             {(session?.canViewTeam || session?.canManage) && (
               <div className="flex gap-2">
                 {session?.canViewTeam && (
-                  <a
-                    href="/manager"
+              <a
+                href="/manager"
                 className="relative flex h-11 flex-1 items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white/80 text-[12.5px] font-bold text-slate-600 transition hover:bg-white hover:text-slate-900"
               >
                 <Users className="size-4" />
@@ -1393,6 +1394,15 @@ export function App() {
                     {newEmployeeCount}
                   </span>
                 )}
+              </a>
+            )}
+            {session?.canViewTeam && (
+              <a
+                href="/summary"
+                className="flex h-11 flex-1 items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white/80 text-[12.5px] font-bold text-slate-600 transition hover:bg-white hover:text-slate-900"
+              >
+                <FileText className="size-4" />
+                สรุปรายละเอียด
               </a>
             )}
             {session?.canDashboard && (
