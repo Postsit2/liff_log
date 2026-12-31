@@ -86,13 +86,13 @@ export function SummaryApp() {
     try {
       const next = await getSummaryReport(token, date, month)
       setReport(next)
-      if (!selectedId && next.members.length > 0) setSelectedId(next.members[0].id)
+      setSelectedId((prev) => prev ?? next.members[0]?.id ?? null)
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught))
     } finally {
       setLoading(false)
     }
-  }, [canView, token, date, month, selectedId])
+  }, [canView, token, date, month])
 
   useEffect(() => {
     if (booting) return
