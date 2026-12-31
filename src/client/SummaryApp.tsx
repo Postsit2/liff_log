@@ -120,11 +120,18 @@ export function SummaryApp() {
 
   const handlePdf = useCallback(() => {
     try {
-      if (report) downloadReportPdf(report)
+      if (!report) return
+      const members =
+        view === 'group'
+          ? report.members
+          : selectedMember
+          ? [selectedMember]
+          : report.members
+      downloadReportPdf(report, members)
     } catch (e) {
       console.error('pdf failed', e)
     }
-  }, [report])
+  }, [report, view, selectedMember])
 
   if (booting) {
     return (
