@@ -2769,13 +2769,41 @@ export function createApp(authenticate: Authenticate = currentUser) {
 
   app.post('/api/telegram/webhook', async (c) => {
     const db = c.env.DB
-    if (!db) return c.json({ ok: true })
+    if (!db) return c.json({ ok: false, error: 'database unavailable' }, 503)
     await ensureSchema(db)
-    const secret = await getSetting(db, 'telegram_webhook_secret')
-    if (secret) {
-      const header = c.req.header('X-Telegram-Bot-Api-Secret-Token')
-      if (header !== secret) return c.json({ ok: true })
+
+    // Basic per-IP rate limiting.
+    const minuteBucket = Math.floor(Date.now() / 60_000)
+    const ip =
+      c.req.header('CF-Connecting-IP') ||
+      c.req.header('X-Forwarded-For')?.split(',')[0]?.trim() ||
+      'unknown'
+    const rateKey = `telegram_webhook:${ip}:${minuteBucket}`
+    const existing = await db
+      .prepare('SELECT count FROM rate_limits WHERE key = ?')
+      .bind(rateKey)
+      .first<{ count: number }>()
+    const currentCount = (existing?.count ?? 0) + 1
+    if (currentCount > 30) {
+      return c.json({ ok: false, error: 'too many requests' }, 429)
     }
+    await db
+      .prepare(
+        'INSERT INTO rate_limits (key, count, window_start) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET count = excluded.count',
+      )
+      .bind(rateKey, currentCount, minuteBucket * 60_000)
+      .run()
+
+    const secret = await getSetting(db, 'telegram_webhook_secret')
+    if (!secret) return c.json({ ok: false, error: 'webhook not configured' }, 401)
+    const header = c.req.header('X-Telegram-Bot-Api-Secret-Token')
+    if (header !== secret) return c.json({ ok: false, error: 'invalid secret' }, 401)
+
+    const configuredChat = await getSetting(db, 'telegram_chat_id')
+    if (!configuredChat) return c.json({ ok: false, error: 'chat not configured' }, 400)
+    const botToken = await decryptTelegramToken(c.env, await getSetting(db, 'telegram_bot_token'))
+    if (!botToken) return c.json({ ok: false, error: 'token not configured' }, 400)
+
     const update: unknown = await c.req.json().catch(() => null)
     if (!update || typeof update !== 'object' || Array.isArray(update))
       return c.json({ ok: true })
@@ -2791,10 +2819,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
         : null
     const chatId = chat && typeof chat.id === 'number' ? chat.id : null
     if (chatId === null) return c.json({ ok: true })
-    const configuredChat = await getSetting(db, 'telegram_chat_id')
-    if (configuredChat && String(chatId) !== configuredChat.trim()) return c.json({ ok: true })
-    const botToken = await decryptTelegramToken(c.env, await getSetting(db, 'telegram_bot_token'))
-    if (!botToken) return c.json({ ok: true })
+    if (String(chatId) !== configuredChat.trim()) return c.json({ ok: true })
     const text = message.text.trim()
     const today = dayKeyOf(Date.now())
     const parts = text.split(/\s+/)
