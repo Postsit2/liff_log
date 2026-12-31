@@ -1784,7 +1784,7 @@ export function ManagerApp() {
                       onClick={() =>
                         setQrAnnouncements((items) => [
                           ...items,
-                          { id: crypto.randomUUID(), text: '', requireAck: false, updatedAt: Date.now() },
+                          { id: crypto.randomUUID(), text: '', requireAck: false, updatedAt: Date.now(), expiresAt: null },
                         ])
                       }
                       className="shrink-0 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] font-extrabold text-emerald-700 disabled:opacity-50"

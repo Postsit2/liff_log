@@ -21,7 +21,7 @@ import type {
   Session,
 } from '../shared/types'
 import { connectLiff, scanQrWithLine, type LiffProfile } from './lib/liff'
-import { ackAnnouncements, deleteMyAccount, exportMyData, getAttendance, getNewEmployeeCount, getOwnCorrectionRequests, getOwnLeaveRequests, getSession, punch, requestCorrection, requestLeave } from './lib/api'
+import { ackAnnouncements, deleteMyAccount, exportMyData, getAttendance, getNewEmployeeCount, getOwnCorrectionRequests, getOwnLeaveRequests, getSession, getTodayColleagues, punch, requestCorrection, requestLeave, type Colleague } from './lib/api'
 import { parseQueue, processOfflineQueue, stringifyQueue } from './lib/offlineQueue'
 import { APP_VERSION } from '../shared/version'
 import {
@@ -311,6 +311,7 @@ export function App() {
   const [state, setState] = useState<AttendanceState | null>(null)
   const [insideGeofence, setInsideGeofence] = useState<boolean | null>(null)
   const [newEmployeeCount, setNewEmployeeCount] = useState(0)
+  const [colleagues, setColleagues] = useState<Colleague[]>([])
 
   const locationsKey = useMemo(
     () => JSON.stringify(state?.locations ?? []),
@@ -417,14 +418,18 @@ export function App() {
   const [pdpaBusy, setPdpaBusy] = useState<'export' | 'delete' | null>(null)
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
   const refreshQueuedCount = useCallback(() => {
-    try {
-      const raw = localStorage.getItem('offlinePunchQueue')
-      const queue = raw ? (JSON.parse(raw) as unknown[]) : []
-      setQueuedCount(Array.isArray(queue) ? queue.length : 0)
-    } catch {
-      setQueuedCount(0)
-    }
+    const raw = localStorage.getItem('offlinePunchQueue')
+    setQueuedCount(parseQueue(raw).length)
   }, [])
+
+  const refreshColleagues = useCallback(async () => {
+    if (!token || !state?.user) return
+    try {
+      setColleagues(await getTodayColleagues(token))
+    } catch {
+      // ignore
+    }
+  }, [token, state?.user])
 
   const syncOfflineQueue = useCallback(async () => {
     if (!token || !state?.user) return
@@ -463,10 +468,17 @@ export function App() {
 
   useEffect(() => {
     void syncOfflineQueue()
+    void refreshColleagues()
     refreshQueuedCount()
-    const onOnline = () => void syncOfflineQueue()
+    const onOnline = () => {
+      void syncOfflineQueue()
+      void refreshColleagues()
+    }
     const onVisible = () => {
-      if (document.visibilityState === 'visible') void syncOfflineQueue()
+      if (document.visibilityState === 'visible') {
+        void syncOfflineQueue()
+        void refreshColleagues()
+      }
     }
     window.addEventListener('online', onOnline)
     document.addEventListener('visibilitychange', onVisible)
@@ -474,7 +486,7 @@ export function App() {
       window.removeEventListener('online', onOnline)
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [syncOfflineQueue, refreshQueuedCount])
+  }, [syncOfflineQueue, refreshColleagues, refreshQueuedCount])
 
   useEffect(() => {
     const audio = new Audio('/success.mp3')
@@ -516,6 +528,8 @@ export function App() {
         if (liff) {
           idToken = liff.idToken
           if (!cancelled) setProfile(liff.profile)
+        } else if (!cancelled) {
+          setProfile(null)
         }
       } catch (caught) {
         if (!cancelled) setError(messageOf(caught))
@@ -528,6 +542,11 @@ export function App() {
         if (current.user) {
           setState(await getAttendance(idToken))
           try {
+            setColleagues(await getTodayColleagues(idToken))
+          } catch {
+            setColleagues([])
+          }
+          try {
             setMyLeaveRequests(await getOwnLeaveRequests(idToken))
           } catch {
             // ignore
@@ -537,6 +556,12 @@ export function App() {
           } catch {
             // ignore
           }
+        } else {
+          setProfile(null)
+          setState(null)
+          setColleagues([])
+          setMyLeaveRequests([])
+          setMyCorrections([])
         }
       } catch (caught) {
         if (!cancelled) setError(messageOf(caught))
@@ -583,6 +608,11 @@ export function App() {
         }
         const next = await punch(token, kind, coords, file, noCamera, qrToken, deviceId)
         setState(next)
+        try {
+          setColleagues(await getTodayColleagues(token))
+        } catch {
+          // ignore
+        }
         setNotice(
           kind === 'in'
             ? `ลงเวลาเข้างานแล้ว · ${clockTime(Date.now())}`
@@ -979,6 +1009,34 @@ export function App() {
                 )}
                 <p className="text-[12px] font-bold text-slate-600">{displayName}</p>
               </div>
+
+              {colleagues.length > 0 && (
+                <div className="mt-5">
+                  <p className="mb-2 text-center text-[11px] font-bold text-slate-500">
+                    มาทำงานแล้ว {colleagues.length} คน
+                  </p>
+                  <div className="flex flex-wrap justify-center gap-3">
+                    {colleagues.map((colleague, index) => (
+                      <div key={`${colleague.name}-${index}`} className="flex flex-col items-center gap-1">
+                        {colleague.picture ? (
+                          <img
+                            src={colleague.picture}
+                            alt={colleague.name}
+                            className="size-10 rounded-full object-cover ring-2 ring-white shadow-sm"
+                          />
+                        ) : (
+                          <span className="flex size-10 items-center justify-center rounded-full bg-slate-100 text-[12px] font-extrabold text-slate-500 ring-2 ring-white shadow-sm">
+                            {colleague.name.slice(0, 1).toUpperCase()}
+                          </span>
+                        )}
+                        <span className="max-w-[56px] truncate text-[9.5px] font-semibold text-slate-500">
+                          {colleague.name}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </section>
 
             {queuedCount > 0 && (

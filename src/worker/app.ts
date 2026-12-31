@@ -181,7 +181,7 @@ async function monthIsLocked(db: D1Database, month: string): Promise<boolean> {
   return (await readLockedMonths(db)).includes(month)
 }
 
-type Announcement = { id: string; text: string; requireAck: boolean; updatedAt: number; expiresAt?: number | null }
+type Announcement = { id: string; text: string; requireAck: boolean; updatedAt: number; expiresAt: number | null }
 
 /** Reads the announcement list; falls back to the old single-text setting. */
 function parseAnnouncements(raw: string | null, legacy: string | null): Announcement[] {
@@ -217,7 +217,7 @@ function parseAnnouncements(raw: string | null, legacy: string | null): Announce
     }
   }
   const text = legacy?.trim()
-  return text ? [{ id: 'legacy', text, requireAck: false, updatedAt: 0 }] : []
+  return text ? [{ id: 'legacy', text, requireAck: false, updatedAt: 0, expiresAt: null }] : []
 }
 
 async function readAnnouncements(db: D1Database): Promise<Announcement[]> {
@@ -963,7 +963,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
       .bind(rateKey)
       .first<{ count: number }>()
     const currentCount = (existing?.count ?? 0) + 1
-    if (currentCount > 60) {
+    if (currentCount > 20) {
       return c.json({ error: 'คำขอมากเกินไป กรุณารอสักครู่' }, 429)
     }
     await db
@@ -972,8 +972,6 @@ export function createApp(authenticate: Authenticate = currentUser) {
       )
       .bind(rateKey, currentCount, minuteBucket * 60_000)
       .run()
-    // Best-effort cleanup of old buckets.
-    await db.prepare('DELETE FROM rate_limits WHERE window_start < ?').bind((minuteBucket - 5) * 60_000).run()
     console.log(
       JSON.stringify({
         level: 'info',
@@ -1420,26 +1418,13 @@ export function createApp(authenticate: Authenticate = currentUser) {
     if (denied) return denied
     const user = c.get('user')
     const db = c.get('db')
-    const attendance = await db
-      .prepare('SELECT * FROM attendance WHERE owner_sub = ? ORDER BY at')
-      .bind(user.id)
-      .all()
-    const leaves = await db
-      .prepare('SELECT * FROM leaves WHERE owner_sub = ?')
-      .bind(user.id)
-      .all()
-    const leaveRequests = await db
-      .prepare('SELECT * FROM leave_requests WHERE owner_sub = ?')
-      .bind(user.id)
-      .all()
-    const correctionRequests = await db
-      .prepare('SELECT * FROM correction_requests WHERE owner_sub = ?')
-      .bind(user.id)
-      .all()
-    const employee = await db
-      .prepare('SELECT * FROM employees WHERE owner_sub = ?')
-      .bind(user.id)
-      .first()
+    const [attendance, leaves, leaveRequests, correctionRequests, employee] = await Promise.all([
+      db.prepare('SELECT * FROM attendance WHERE owner_sub = ? ORDER BY at').bind(user.id).all(),
+      db.prepare('SELECT * FROM leaves WHERE owner_sub = ?').bind(user.id).all(),
+      db.prepare('SELECT * FROM leave_requests WHERE owner_sub = ?').bind(user.id).all(),
+      db.prepare('SELECT * FROM correction_requests WHERE owner_sub = ?').bind(user.id).all(),
+      db.prepare('SELECT * FROM employees WHERE owner_sub = ?').bind(user.id).first(),
+    ])
     return c.json({
       exportedAt: Date.now(),
       user,
@@ -1456,14 +1441,45 @@ export function createApp(authenticate: Authenticate = currentUser) {
     if (denied) return denied
     const user = c.get('user')
     const db = c.get('db')
-    await db.prepare('DELETE FROM attendance WHERE owner_sub = ?').bind(user.id).run()
-    await db.prepare('DELETE FROM leaves WHERE owner_sub = ?').bind(user.id).run()
-    await db.prepare('DELETE FROM leave_requests WHERE owner_sub = ?').bind(user.id).run()
-    await db.prepare('DELETE FROM correction_requests WHERE owner_sub = ?').bind(user.id).run()
-    await db.prepare('DELETE FROM qr_announcement_acks WHERE owner_sub = ?').bind(user.id).run()
-    await db.prepare('DELETE FROM employees WHERE owner_sub = ?').bind(user.id).run()
+    await db.batch([
+      db.prepare('DELETE FROM attendance WHERE owner_sub = ?').bind(user.id),
+      db.prepare('DELETE FROM leaves WHERE owner_sub = ?').bind(user.id),
+      db.prepare('DELETE FROM leave_requests WHERE owner_sub = ?').bind(user.id),
+      db.prepare('DELETE FROM correction_requests WHERE owner_sub = ?').bind(user.id),
+      db.prepare('DELETE FROM qr_announcement_acks WHERE owner_sub = ?').bind(user.id),
+      db.prepare('DELETE FROM employees WHERE owner_sub = ?').bind(user.id),
+    ])
     await insertAudit(db, user.id, 'account_deleted', user.id)
     return c.json({ ok: true })
+  })
+
+  /* ------------------------- today's checked-in colleagues ------------------ */
+
+  app.get('/api/attendance/colleagues', async (c) => {
+    const denied = await guard(c, authenticate, 'auth')
+    if (denied) return denied
+    const db = c.get('db')
+    const day = dayKeyOf(Date.now())
+    const rows = await db
+      .prepare(
+        `SELECT e.name, e.picture,
+           (SELECT at FROM attendance WHERE owner_sub = e.owner_sub AND day = ? AND kind = 'in' ORDER BY at DESC LIMIT 1) AS in_at,
+           (SELECT at FROM attendance WHERE owner_sub = e.owner_sub AND day = ? AND kind = 'out' ORDER BY at DESC LIMIT 1) AS out_at
+         FROM employees e
+         WHERE EXISTS (SELECT 1 FROM attendance WHERE owner_sub = e.owner_sub AND day = ? AND kind = 'in')
+         ORDER BY in_at`,
+      )
+      .bind(day, day, day)
+      .all<{ name: string | null; picture: string | null; in_at: number | null; out_at: number | null }>()
+    return c.json({
+      day,
+      colleagues: rows.results.map((row) => ({
+        name: row.name ?? 'พนักงาน',
+        picture: row.picture,
+        inAt: row.in_at,
+        outAt: row.out_at,
+      })),
+    })
   })
 
   /* ------------------------------- team report ------------------------------ */

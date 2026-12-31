@@ -591,6 +591,14 @@ export async function deleteMyAccount(token: string | null): Promise<void> {
   await readJson<{ ok: boolean }>(response)
 }
 
+export type Colleague = { name: string; picture: string | null; inAt: number | null; outAt: number | null }
+
+export async function getTodayColleagues(token: string | null): Promise<Colleague[]> {
+  const response = await fetch('/api/attendance/colleagues', request(token))
+  const body = await readJson<{ colleagues: Colleague[] }>(response)
+  return body.colleagues
+}
+
 export async function notifyDaily(token: string | null): Promise<void> {
   const response = await fetch('/api/team/notify-daily', request(token, { method: 'POST' }))
   await readJson<{ ok: boolean }>(response)
