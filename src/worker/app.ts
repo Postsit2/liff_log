@@ -2892,6 +2892,8 @@ export function createApp(authenticate: Authenticate = currentUser) {
       reply =
         'คำสั่งที่ใช้ได้:\n' +
         '/today - สรุปวันนี้\n' +
+        '/summary - สรุปรายละเอียดพนักงาน\n' +
+        '/download - ลิงก์ดาวน์โหลดสรุป (PDF)\n' +
         '/qr - ลิงก์แสดง QR ลงเวลา\n' +
         '/qrreset - สร้างลิงก์ QR ใหม่\n' +
         '/health - สถานะระบบ\n' +
@@ -2910,6 +2912,21 @@ export function createApp(authenticate: Authenticate = currentUser) {
       const late = report.members.filter((member) => member.status === 'late')
       const absent = report.members.filter((member) => member.status === 'absent')
       reply = `สรุป ${today}\nมาสาย ${late.length} คน\nขาด ${absent.length} คน`
+    } else if (command === '/summary') {
+      const month = today.slice(0, 7)
+      const report = await buildTeamReport(db, c.env, today, month, 'line')
+      const present = report.members.filter((m) => m.day.records.length > 0).length
+      const late = report.members.filter((m) => m.status === 'late').length
+      const absent = report.members.filter((m) => m.status === 'absent').length
+      const onLeave = report.members.filter((m) => m.status === 'leave').length
+      reply =
+        `สรุปเดือน ${month}\n` +
+        `พนักงาน ${report.members.length} คน\n` +
+        `มาวันนี้ ${present} คน · สาย ${late} · ขาด ${absent} · ลา ${onLeave}\n` +
+        `รวมนาทีเดือนนี้ ${report.totals.monthMinutes} · OT ${report.totals.monthOtMinutes}\n` +
+        `เปิดหน้าสรุป: ${new URL(c.req.url).origin}/summary`
+    } else if (command === '/download') {
+      reply = `ดาวน์โหลดสรุป (PDF/A5) ได้ที่:\n${new URL(c.req.url).origin}/summary`
     } else if (command === '/qr') {
       let key = await getSetting(db, QR_DISPLAY_KEY_KEY)
       if (!key) {
