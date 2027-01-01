@@ -557,7 +557,9 @@ const buildTeamReport = async (
         .bind(`${month}-01`, lastDayOfMonth(month))
         .all<{ day: string }>(),
       db
-        .prepare('SELECT actor_sub, action, detail, at FROM audit_log WHERE at >= ? AND at <= ?')
+        .prepare(
+          "SELECT actor_sub, action, detail, at FROM audit_log WHERE action IN ('record_deleted','duplicate_punch','suspicious_travel','shared_device') AND at >= ? AND at <= ?",
+        )
         .bind(monthStartMs, monthEndMs)
         .all<{ actor_sub: string; action: string; detail: string | null; at: number }>(),
       getSetting(db, WORK_START_KEY),
@@ -597,7 +599,6 @@ const buildTeamReport = async (
   const adjustmentsByUser = new Map<string, number>()
   const anomalyActions = new Set([
     'duplicate_punch',
-    'impossible_time',
     'suspicious_travel',
     'shared_device',
   ])
@@ -734,7 +735,6 @@ const buildTeamReport = async (
       dayMinutes: members.reduce((sum, member) => sum + member.day.minutes, 0),
       monthMinutes: members.reduce((sum, member) => sum + member.month.minutes, 0),
       monthOtMinutes: members.reduce((sum, member) => sum + member.month.otMinutes, 0),
-      anomalyCount: allAnomalies.length,
     },
     anomalies: allAnomalies,
   }
@@ -1129,7 +1129,6 @@ export function createApp(authenticate: Authenticate = currentUser) {
       .first<{ kind: string; at: number }>()
     if (previousPunch) {
       if (previousPunch.at > Date.now()) {
-        await insertAudit(db, user.id, 'impossible_time', `previous=${previousPunch.at} now=${Date.now()}`)
         return c.json({ error: 'เวลาของเครื่องไม่ถูกต้อง กรุณาลองใหม่' }, 400)
       }
       if (previousPunch.kind === parsed.kind && Date.now() - previousPunch.at < 60_000) {
@@ -1639,7 +1638,6 @@ export function createApp(authenticate: Authenticate = currentUser) {
       dayMinutes: self.reduce((s, m) => s + m.day.minutes, 0),
       monthMinutes: self.reduce((s, m) => s + m.month.minutes, 0),
       monthOtMinutes: self.reduce((s, m) => s + m.month.otMinutes, 0),
-      anomalyCount: self.reduce((s, m) => s + (m.anomalies?.length ?? 0), 0),
     }
     return c.json(report)
   })

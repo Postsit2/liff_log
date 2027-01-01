@@ -939,7 +939,6 @@ function HolidaysSection({
 function AnomalySection({ report }: { report: TeamReport | null }) {
   const anomalyLabels: Record<string, string> = {
     duplicate_punch: 'ลงเวลาซ้ำ',
-    impossible_time: 'เวลาเป็นไปไม่ได้',
     suspicious_travel: 'เดินทางเป็นไปไม่ได้',
     shared_device: 'ใช้อุปกรณ์ร่วม',
   }
