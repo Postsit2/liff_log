@@ -23,6 +23,8 @@ export function QrDisplayApp() {
   const [selectedBranchId, setSelectedBranchId] = useState<string>('')
   const [gpsStatus, setGpsStatus] = useState<'idle' | 'checking' | 'ok' | 'fail'>('idle')
   const [gpsDistance, setGpsDistance] = useState<number | null>(null)
+  const [lastRefreshAt, setLastRefreshAt] = useState(0)
+  const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true))
   const lastPunchRef = useRef(0)
   const lastFailureSpeakRef = useRef(0)
   const audioRef = useRef<HTMLAudioElement | null>(null)
@@ -121,6 +123,7 @@ export function QrDisplayApp() {
         }
         lastPunchRef.current = nextPunch
         setError(null)
+        setLastRefreshAt(Date.now())
         // Poll often so the QR rotates right after an employee scans it.
         timer = window.setTimeout(refresh, 2_000)
       } catch (caught) {
@@ -230,6 +233,16 @@ export function QrDisplayApp() {
       } catch {
         // ignore wake lock errors
       }
+    }
+  }, [])
+
+  useEffect(() => {
+    const updateOnline = () => setIsOnline(navigator.onLine)
+    window.addEventListener('online', updateOnline)
+    window.addEventListener('offline', updateOnline)
+    return () => {
+      window.removeEventListener('online', updateOnline)
+      window.removeEventListener('offline', updateOnline)
     }
   }, [])
 
@@ -377,6 +390,16 @@ export function QrDisplayApp() {
                 ))}
               </div>
             )}
+            <div className="mt-3 flex flex-wrap items-center gap-2 rounded-2xl border border-slate-100 bg-slate-50 px-3 py-2 text-[11px] font-semibold text-slate-500">
+              <span className={`inline-flex items-center gap-1 ${isOnline ? 'text-emerald-600' : 'text-rose-600'}`}>
+                <span className={`size-2 rounded-full ${isOnline ? 'bg-emerald-500' : 'bg-rose-500'}`} />
+                {isOnline ? 'ออนไลน์' : 'ออฟไลน์'}
+              </span>
+              <span className="text-slate-300">·</span>
+              <span>
+                อัปเดตล่าสุด: {lastRefreshAt ? new Date(lastRefreshAt).toLocaleTimeString('th-TH') : '-'}
+              </span>
+            </div>
             <p className="mt-3 text-[12.5px] font-semibold text-slate-500">
               ให้พนักงานเปิดหน้าเว็บ → กดปุ่มสแกน QR
             </p>
