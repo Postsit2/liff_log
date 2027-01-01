@@ -2002,28 +2002,11 @@ export function createApp(authenticate: Authenticate = currentUser) {
     })
   })
 
-  /* --------------------------- Backups (manager) ---------------------------- */
-
-  app.get('/api/admin/backups', async (c) => {
-    const denied = await guard(c, authenticate, 'admin')
-    if (denied) return denied
-    const db = c.get('db')
-    const rows = await db
-      .prepare('SELECT id, created_at, kind FROM backups ORDER BY created_at DESC LIMIT 20')
-      .all<{ id: string; created_at: number; kind: string }>()
-    return c.json({ backups: rows.results })
-  })
-
-  app.post('/api/admin/backup/restore', async (c) => {
-    const denied = await guard(c, authenticate, 'admin')
-    if (denied) return denied
-    const db = c.get('db')
-    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null
-    const id = typeof body?.id === 'string' ? body.id : null
-    const row = id
-      ? await db.prepare('SELECT payload FROM backups WHERE id = ?').bind(id).first<{ payload: string }>()
-      : await db.prepare('SELECT payload FROM backups ORDER BY created_at DESC LIMIT 1').first<{ payload: string }>()
-    if (!row?.payload) return c.json({ error: 'ไม่พบข้อมูลสำรอง' }, 404)
+  async function restoreBackupPayload(
+    db: D1Database,
+    userId: string,
+    payload: string,
+  ): Promise<{ attendance: number; employees: number; branches: number; settings: number }> {
     let data: {
       attendance?: { results?: Record<string, unknown>[] }
       employees?: { results?: Record<string, unknown>[] }
@@ -2031,15 +2014,13 @@ export function createApp(authenticate: Authenticate = currentUser) {
       branches?: { results?: Record<string, unknown>[] }
     }
     try {
-      data = JSON.parse(row.payload)
+      data = JSON.parse(payload)
     } catch {
-      return c.json({ error: 'ข้อมูลสำรองไม่ถูกต้อง' }, 400)
+      throw new Error('ข้อมูลสำรองไม่ถูกต้อง')
     }
-    // Clear and restore the main tables. Keep schema intact.
     await db.prepare('DELETE FROM attendance').run()
     await db.prepare('DELETE FROM employees').run()
     await db.prepare('DELETE FROM branches').run()
-    // Restore settings only for keys present in backup.
     const attRows = data.attendance?.results ?? []
     const empRows = data.employees?.results ?? []
     const branchRows = data.branches?.results ?? []
@@ -2103,8 +2084,72 @@ export function createApp(authenticate: Authenticate = currentUser) {
       )
     }
     if (statements.length) await db.batch(statements)
-    await insertAudit(db, c.get('user').id, 'backup_restored', id ?? 'latest')
-    return c.json({ ok: true, restored: { attendance: attRows.length, employees: empRows.length, branches: branchRows.length, settings: settingsRows.length } })
+    await insertAudit(db, userId, 'backup_restored', 'payload')
+    return { attendance: attRows.length, employees: empRows.length, branches: branchRows.length, settings: settingsRows.length }
+  }
+
+  /* --------------------------- Backups (manager) ---------------------------- */
+
+  app.get('/api/admin/backups', async (c) => {
+    const denied = await guard(c, authenticate, 'admin')
+    if (denied) return denied
+    const db = c.get('db')
+    const rows = await db
+      .prepare('SELECT id, created_at, kind FROM backups ORDER BY created_at DESC LIMIT 20')
+      .all<{ id: string; created_at: number; kind: string }>()
+    return c.json({ backups: rows.results })
+  })
+
+  app.post('/api/admin/backup/restore', async (c) => {
+    const denied = await guard(c, authenticate, 'admin')
+    if (denied) return denied
+    const db = c.get('db')
+    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null
+    const id = typeof body?.id === 'string' ? body.id : null
+    const row = id
+      ? await db.prepare('SELECT payload FROM backups WHERE id = ?').bind(id).first<{ payload: string }>()
+      : await db.prepare('SELECT payload FROM backups ORDER BY created_at DESC LIMIT 1').first<{ payload: string }>()
+    if (!row?.payload) return c.json({ error: 'ไม่พบข้อมูลสำรอง' }, 404)
+    try {
+      const restored = await restoreBackupPayload(db, c.get('user').id, row.payload)
+      return c.json({ ok: true, restored })
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : 'ข้อมูลสำรองไม่ถูกต้อง' }, 400)
+    }
+  })
+
+  app.get('/api/admin/backups/r2', async (c) => {
+    const denied = await guard(c, authenticate, 'admin')
+    if (denied) return denied
+    const files = c.env.FILES
+    if (!files) return c.json({ error: 'ยังไม่ได้ตั้งค่าพื้นที่จัดเก็บไฟล์' }, 503)
+    const listed = await files.list({ prefix: 'backups/' })
+    const objects = listed.objects.map((item) => ({
+      key: item.key,
+      size: item.size,
+      uploaded: item.uploaded,
+    }))
+    return c.json({ backups: objects })
+  })
+
+  app.post('/api/admin/backup/restore-r2', async (c) => {
+    const denied = await guard(c, authenticate, 'admin')
+    if (denied) return denied
+    const files = c.env.FILES
+    if (!files) return c.json({ error: 'ยังไม่ได้ตั้งค่าพื้นที่จัดเก็บไฟล์' }, 503)
+    const db = c.get('db')
+    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null
+    const key = typeof body?.key === 'string' ? body.key : null
+    if (!key) return c.json({ error: 'กรุณาระบุ key ของไฟล์สำรอง' }, 400)
+    const object = await files.get(key)
+    if (!object) return c.json({ error: 'ไม่พบไฟล์สำรอง' }, 404)
+    const payload = await object.text()
+    try {
+      const restored = await restoreBackupPayload(db, c.get('user').id, payload)
+      return c.json({ ok: true, restored })
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : 'ข้อมูลสำรองไม่ถูกต้อง' }, 400)
+    }
   })
 
   /* --------------------------- Branches (manager) --------------------------- */
@@ -3656,5 +3701,16 @@ export async function runDailyBackup(env: Env): Promise<void> {
     .prepare('DELETE FROM backups WHERE created_at < ?')
     .bind(now - 7 * 24 * 60 * 60 * 1000)
     .run()
+  // Mirror the backup to R2 when available for durable storage.
+  if (env.FILES) {
+    try {
+      const key = `backups/daily-${new Date(now).toISOString().slice(0, 10)}.json`
+      await env.FILES.put(key, payload, {
+        httpMetadata: { contentType: 'application/json' },
+      })
+    } catch {
+      // Ignore R2 backup failures.
+    }
+  }
   await insertAudit(db, 'system', 'daily_backup', new Date(now).toISOString())
 }
