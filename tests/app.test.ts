@@ -1332,3 +1332,10 @@ test('service worker does not cache partial 206 responses', async () => {
   expect(source).toContain("response.status === 200")
   expect(source).not.toContain("if (response.ok) {")
 })
+
+test('QR display keeps a switched branch in its fetch and state', async () => {
+  const source = await Bun.file('src/client/QrDisplayApp.tsx').text()
+  expect(source).toContain('fetchQrForDisplay(key, selectedBranchRef.current || branchId)')
+  expect(source).not.toContain('setBranch(next.branch ?? null)')
+  expect(source).toContain('if (selected) setBranch(selected)')
+})
