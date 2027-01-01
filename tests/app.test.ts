@@ -265,7 +265,7 @@ test('reports late, absent and leave statuses and saves the work start time', as
     ).status,
   ).toBe(200)
   const leaveReport = (await (
-    await asBoss(`/api/team?date=${pastWeekday}&month=${month}`)
+    await asBoss(`/api/team?date=${pastWeekday}&month=${pastWeekday.slice(0, 7)}`)
   ).json()) as typeof report
   expect(leaveReport.members.find((member) => member.id === 'alice')!.status).toBe('leave')
   expect(leaveReport.totals.leave).toBe(1)
@@ -281,7 +281,7 @@ test('reports late, absent and leave statuses and saves the work start time', as
     ).status,
   ).toBe(200)
   const reverted = (await (
-    await asBoss(`/api/team?date=${pastWeekday}&month=${month}`)
+    await asBoss(`/api/team?date=${pastWeekday}&month=${pastWeekday.slice(0, 7)}`)
   ).json()) as typeof report
   expect(reverted.members.find((member) => member.id === 'alice')!.status).toBe('absent')
 

@@ -10,6 +10,7 @@ import {
   LogIn,
   LogOut,
   QrCode,
+  Settings,
   Timer,
   Users,
   X,
@@ -399,6 +400,12 @@ export function App() {
   const [autoSuccess, setAutoSuccess] = useState(false)
   const [loginBusy, setLoginBusy] = useState(false)
   const [scannerOpen, setScannerOpen] = useState(false)
+  const [compactMode, setCompactMode] = useState(
+    () => localStorage.getItem('checkin:compactMode') === '1',
+  )
+  useEffect(() => {
+    localStorage.setItem('checkin:compactMode', compactMode ? '1' : '0')
+  }, [compactMode])
   const autoAttempted = useRef(false)
   const deviceId = useMemo(() => {
     let id = localStorage.getItem('deviceId')
@@ -896,6 +903,15 @@ export function App() {
                   </p>
                 )}
               </div>
+              <button
+                type="button"
+                onClick={() => setCompactMode((value) => !value)}
+                className="shrink-0 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[10.5px] font-bold text-slate-600 transition hover:bg-slate-50"
+                title="ปรับแต่งการแสดงผล"
+              >
+                <Settings className="mr-1 inline size-3.5" />
+                ปรับแต่ง
+              </button>
               <p className="shrink-0 text-right text-[10.5px] font-semibold text-slate-400">
                 ลงเวลา
                 <br />
@@ -1040,6 +1056,43 @@ export function App() {
               )}
             </section>
 
+            {(session?.canViewTeam || session?.canManage) && (
+              <div className="flex gap-2">
+                {session?.canViewTeam && (
+                  <a
+                    href="/manager"
+                    className="relative flex h-11 flex-1 items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white/80 text-[12.5px] font-bold text-slate-600 transition hover:bg-white hover:text-slate-900"
+                  >
+                    <Users className="size-4" />
+                    ดูเวลาทั้งทีม
+                    {newEmployeeCount > 0 && (
+                      <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-extrabold text-white">
+                        {newEmployeeCount}
+                      </span>
+                    )}
+                  </a>
+                )}
+                {session?.user && (
+                  <a
+                    href="/summary"
+                    className="flex h-11 flex-1 items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white/80 text-[12.5px] font-bold text-slate-600 transition hover:bg-white hover:text-slate-900"
+                  >
+                    <FileText className="size-4" />
+                    สรุปรายละเอียด
+                  </a>
+                )}
+                {session?.canDashboard && (
+                  <a
+                    href="/dashboard"
+                    className="flex h-11 flex-1 items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white/80 text-[12.5px] font-bold text-slate-600 transition hover:bg-white hover:text-slate-900"
+                  >
+                    <CalendarDays className="size-4" />
+                    แดชบอร์ด
+                  </a>
+                )}
+              </div>
+            )}
+
             {queuedCount > 0 && (
               <div className="rounded-2xl border border-amber-100 bg-amber-50 px-4 py-2 text-[12px] font-semibold text-amber-700">
                 รายการลงเวลาออฟไลน์ที่รอซิงก์: {queuedCount}
@@ -1064,6 +1117,8 @@ export function App() {
               </div>
             )}
 
+            {!compactMode && (
+              <>
             {/* Today */}
             <section className="animate-card-in rounded-[26px] border border-white bg-white/85 p-4 shadow-[0_22px_55px_-44px_rgba(15,23,42,0.45)] backdrop-blur-xl">
               <div className="mb-3 flex items-center justify-between">
@@ -1379,42 +1434,7 @@ export function App() {
                 </div>
               )}
             </section>
-
-            {(session?.canViewTeam || session?.canManage) && (
-              <div className="flex gap-2">
-                {session?.canViewTeam && (
-              <a
-                href="/manager"
-                className="relative flex h-11 flex-1 items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white/80 text-[12.5px] font-bold text-slate-600 transition hover:bg-white hover:text-slate-900"
-              >
-                <Users className="size-4" />
-                ดูเวลาทั้งทีม
-                {newEmployeeCount > 0 && (
-                  <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-extrabold text-white">
-                    {newEmployeeCount}
-                  </span>
-                )}
-              </a>
-            )}
-            {session?.user && (
-              <a
-                href="/summary"
-                className="flex h-11 flex-1 items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white/80 text-[12.5px] font-bold text-slate-600 transition hover:bg-white hover:text-slate-900"
-              >
-                <FileText className="size-4" />
-                สรุปรายละเอียด
-              </a>
-            )}
-            {session?.canDashboard && (
-              <a
-                href="/dashboard"
-                className="flex h-11 flex-1 items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white/80 text-[12.5px] font-bold text-slate-600 transition hover:bg-white hover:text-slate-900"
-              >
-                <CalendarDays className="size-4" />
-                แดชบอร์ด
-              </a>
-                )}
-              </div>
+              </>
             )}
 
             <div className="flex gap-2">
