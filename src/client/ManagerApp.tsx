@@ -937,11 +937,16 @@ function HolidaysSection({
 }
 
 function AnomalySection({ report }: { report: TeamReport | null }) {
-  const missingOut = report?.members.filter((m) => m.day.openSince).map((m) => m.name) ?? []
-  const missingIn =
-    report?.members
-      .filter((m) => m.day.inAt === null && m.day.records.some((r) => r.kind === 'out'))
-      .map((m) => m.name) ?? []
+  const anomalyLabels: Record<string, string> = {
+    duplicate_punch: 'ลงเวลาซ้ำ',
+    impossible_time: 'เวลาเป็นไปไม่ได้',
+    suspicious_travel: 'เดินทางเป็นไปไม่ได้',
+    shared_device: 'ใช้อุปกรณ์ร่วม',
+  }
+  const anomalyLines =
+    report?.members.flatMap((member) =>
+      (member.anomalies ?? []).map((item) => `${member.name}: ${anomalyLabels[item.type] ?? item.type}`),
+    ) ?? []
   return (
     <section className="mt-3 rounded-[26px] border border-white bg-white/90 p-4 shadow-[0_20px_50px_-44px_rgba(15,23,42,0.4)]">
       <h2 className="text-[13px] font-extrabold text-slate-800">ความผิดปกติวันนี้</h2>
@@ -952,10 +957,7 @@ function AnomalySection({ report }: { report: TeamReport | null }) {
         ขาด: {report?.members.filter((m) => m.status === 'absent').map((m) => m.name).join(', ') || '-'}
       </p>
       <p className="mt-1 text-[11px] text-slate-500">
-        ลืมลงเวลาออก: {missingOut.join(', ') || '-'}
-      </p>
-      <p className="mt-1 text-[11px] text-slate-500">
-        ไม่พบเวลาเข้า: {missingIn.join(', ') || '-'}
+        ความผิดปกติ: {anomalyLines.join(', ') || '-'}
       </p>
       <p className="mt-1 text-[11px] text-slate-500">
         OT เดือนนี้: {duration(report?.totals.monthOtMinutes ?? 0)}

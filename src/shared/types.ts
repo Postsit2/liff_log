@@ -147,6 +147,8 @@ export type TeamMember = {
   monthDays: { day: string; status: AttendanceStatus; minutes: number; inAt: number | null; outAt: number | null }[]
   /** Number of manual record deletions for this member in the month. */
   adjustments: number
+  /** Anomalies persisted for this member on the selected day. */
+  anomalies?: { type: string; detail: string | null; at: number }[]
   status: AttendanceStatus
 }
 
@@ -175,5 +177,9 @@ export type TeamReport = {
     dayMinutes: number
     monthMinutes: number
     monthOtMinutes: number
+    /** Number of persisted anomaly events on the selected day. */
+    anomalyCount: number
   }
+  /** Persisted anomaly events on the selected day. */
+  anomalies?: { memberId: string; type: string; detail: string | null; at: number }[]
 }

@@ -557,9 +557,9 @@ const buildTeamReport = async (
         .bind(`${month}-01`, lastDayOfMonth(month))
         .all<{ day: string }>(),
       db
-        .prepare('SELECT detail FROM audit_log WHERE action = ? AND at >= ? AND at <= ?')
-        .bind('record_deleted', monthStartMs, monthEndMs)
-        .all<{ detail: string | null }>(),
+        .prepare('SELECT actor_sub, action, detail, at FROM audit_log WHERE at >= ? AND at <= ?')
+        .bind(monthStartMs, monthEndMs)
+        .all<{ actor_sub: string; action: string; detail: string | null; at: number }>(),
       getSetting(db, WORK_START_KEY),
       getSetting(db, 'office_lat'),
       getSetting(db, 'office_lon'),
@@ -595,9 +595,27 @@ const buildTeamReport = async (
   )
   const manualHolidays = new Set(holidayRows.results.map((row) => row.day))
   const adjustmentsByUser = new Map<string, number>()
+  const anomalyActions = new Set([
+    'duplicate_punch',
+    'impossible_time',
+    'suspicious_travel',
+    'shared_device',
+  ])
+  const anomaliesByUser = new Map<string, { type: string; detail: string | null; at: number }[]>()
+  const allAnomalies: { memberId: string; type: string; detail: string | null; at: number }[] = []
   for (const row of auditRows.results) {
-    const id = (row.detail || '').split(' ')[0]
-    if (id) adjustmentsByUser.set(id, (adjustmentsByUser.get(id) ?? 0) + 1)
+    if (row.action === 'record_deleted') {
+      const id = (row.detail || '').split(' ')[0]
+      if (id) adjustmentsByUser.set(id, (adjustmentsByUser.get(id) ?? 0) + 1)
+      continue
+    }
+    if (!anomalyActions.has(row.action)) continue
+    if (dayKeyOf(row.at) !== date) continue
+    const list = anomaliesByUser.get(row.actor_sub) ?? []
+    const item = { type: row.action, detail: row.detail, at: row.at }
+    list.push(item)
+    anomaliesByUser.set(row.actor_sub, list)
+    allAnomalies.push({ memberId: row.actor_sub, ...item })
   }
   const todayKey = dayKeyOf(Date.now())
   const weekday = weekdayOf(date)
@@ -662,6 +680,7 @@ const buildTeamReport = async (
       },
       monthDays: monthDayStatuses,
       adjustments: adjustmentsByUser.get(employee.owner_sub) ?? 0,
+      anomalies: anomaliesByUser.get(employee.owner_sub) ?? [],
       status: statusOf({ day }, {
         onLeave: onLeave.has(employee.owner_sub),
         weekday,
@@ -715,7 +734,9 @@ const buildTeamReport = async (
       dayMinutes: members.reduce((sum, member) => sum + member.day.minutes, 0),
       monthMinutes: members.reduce((sum, member) => sum + member.month.minutes, 0),
       monthOtMinutes: members.reduce((sum, member) => sum + member.month.otMinutes, 0),
+      anomalyCount: allAnomalies.length,
     },
+    anomalies: allAnomalies,
   }
 }
 
@@ -1108,9 +1129,11 @@ export function createApp(authenticate: Authenticate = currentUser) {
       .first<{ kind: string; at: number }>()
     if (previousPunch) {
       if (previousPunch.at > Date.now()) {
+        await insertAudit(db, user.id, 'impossible_time', `previous=${previousPunch.at} now=${Date.now()}`)
         return c.json({ error: 'เวลาของเครื่องไม่ถูกต้อง กรุณาลองใหม่' }, 400)
       }
       if (previousPunch.kind === parsed.kind && Date.now() - previousPunch.at < 60_000) {
+        await insertAudit(db, user.id, 'duplicate_punch', `${previousPunch.kind} within ${Date.now() - previousPunch.at}ms`)
         return c.json({ error: 'ลงเวลาซ้ำเร็วเกินไป กรุณารอสักครู่' }, 409)
       }
     }
@@ -1603,6 +1626,9 @@ export function createApp(authenticate: Authenticate = currentUser) {
     if (viewTeam) return c.json(report)
     const self = report.members.filter((m) => m.id === user.id)
     report.members = self
+    report.anomalies = (report.anomalies ?? []).filter((item) =>
+      self.some((member) => member.id === item.memberId),
+    )
     report.totals = {
       staff: self.length,
       present: self.filter((m) => m.day.records.length > 0).length,
@@ -1613,6 +1639,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
       dayMinutes: self.reduce((s, m) => s + m.day.minutes, 0),
       monthMinutes: self.reduce((s, m) => s + m.month.minutes, 0),
       monthOtMinutes: self.reduce((s, m) => s + m.month.otMinutes, 0),
+      anomalyCount: self.reduce((s, m) => s + (m.anomalies?.length ?? 0), 0),
     }
     return c.json(report)
   })
