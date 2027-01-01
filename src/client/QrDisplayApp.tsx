@@ -21,6 +21,10 @@ export function QrDisplayApp() {
   const [branch, setBranch] = useState<{ id?: string; name: string; lat: number; lon: number; radius: number } | null>(null)
   const [branches, setBranches] = useState<{ id: string; name: string; lat: number; lon: number; radius: number }[]>([])
   const [selectedBranchId, setSelectedBranchId] = useState<string>('')
+  const selectedBranchRef = useRef<string>(branchId || '')
+  useEffect(() => {
+    selectedBranchRef.current = selectedBranchId
+  }, [selectedBranchId])
   const [gpsStatus, setGpsStatus] = useState<'idle' | 'checking' | 'ok' | 'fail'>('idle')
   const [gpsDistance, setGpsDistance] = useState<number | null>(null)
   const [lastRefreshAt, setLastRefreshAt] = useState(0)
@@ -93,7 +97,7 @@ export function QrDisplayApp() {
     let shownToken = ''
     const refresh = async () => {
       try {
-        const next = await fetchQrForDisplay(key, branchId)
+        const next = await fetchQrForDisplay(key, selectedBranchRef.current || branchId)
         if (cancelled) return
         if (next.token !== shownToken) {
           const { default: QRCode } = await import('qrcode')
@@ -105,8 +109,11 @@ export function QrDisplayApp() {
         setExpiresAt(next.expiresAt)
         setAnnouncements(next.announcements ?? [])
         setBranches(next.branches ?? [])
-        if (!selectedBranchId) setSelectedBranchId(next.branch?.id ?? (next.branches?.[0]?.id ?? ''))
-        setBranch(next.branch ?? null)
+        if (!selectedBranchId) {
+          const initial = next.branch?.id ?? (next.branches?.[0]?.id ?? '')
+          setSelectedBranchId(initial)
+          selectedBranchRef.current = initial
+        }
         const nextPunch = next.lastPunchAt ?? 0
         if (lastPunchRef.current && nextPunch > lastPunchRef.current) {
           const name = next.branch?.name ?? 'สาขา'
