@@ -557,21 +557,25 @@ export function App() {
         setSession(current)
         if (current.user) {
           setState(await getAttendance(idToken))
-          try {
-            setColleagues(await getTodayColleagues(idToken))
-          } catch {
-            setColleagues([])
-          }
-          try {
-            setMyLeaveRequests(await getOwnLeaveRequests(idToken))
-          } catch {
-            // ignore
-          }
-          try {
-            setMyCorrections(await getOwnCorrectionRequests(idToken))
-          } catch {
-            // ignore
-          }
+          if (!cancelled) setBooting(false)
+          void (async () => {
+            if (cancelled) return
+            try {
+              setColleagues(await getTodayColleagues(idToken))
+            } catch {
+              setColleagues([])
+            }
+            try {
+              setMyLeaveRequests(await getOwnLeaveRequests(idToken))
+            } catch {
+              // ignore
+            }
+            try {
+              setMyCorrections(await getOwnCorrectionRequests(idToken))
+            } catch {
+              // ignore
+            }
+          })()
         } else {
           setProfile(null)
           setState(null)
