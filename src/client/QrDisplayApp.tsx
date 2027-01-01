@@ -161,22 +161,51 @@ export function QrDisplayApp() {
       setKiosk(false)
       return
     }
+    let enteredFullscreen = false
     try {
       if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
         await document.documentElement.requestFullscreen()
+        enteredFullscreen = true
       }
     } catch {
-      // Fullscreen may be blocked; still try wake lock.
+      // Fullscreen may be blocked; fall back to wake lock only.
     }
-    try {
-      if ('wakeLock' in navigator) {
-        wakeLockRef.current = await (navigator as any).wakeLock.request('screen')
+    if (!enteredFullscreen) {
+      try {
+        if ('wakeLock' in navigator) {
+          wakeLockRef.current = await (navigator as any).wakeLock.request('screen')
+        }
+      } catch {
+        // Wake Lock may be unavailable or blocked.
       }
-    } catch {
-      // Wake Lock may be unavailable or blocked.
+      setKiosk(true)
     }
-    setKiosk(true)
   }
+
+  useEffect(() => {
+    const handleFullscreenChange = async () => {
+      const isFullscreen = Boolean(document.fullscreenElement)
+      setKiosk(isFullscreen)
+      if (isFullscreen) {
+        if (!wakeLockRef.current && 'wakeLock' in navigator) {
+          try {
+            wakeLockRef.current = await (navigator as any).wakeLock.request('screen')
+          } catch {
+            // ignore wake lock errors
+          }
+        }
+      } else {
+        try {
+          await wakeLockRef.current?.release()
+        } catch {
+          // ignore wake lock errors
+        }
+        wakeLockRef.current = null
+      }
+    }
+    document.addEventListener('fullscreenchange', handleFullscreenChange)
+    return () => document.removeEventListener('fullscreenchange', handleFullscreenChange)
+  }, [])
 
   useEffect(() => {
     if (!kiosk) return
