@@ -1100,6 +1100,21 @@ export function createApp(authenticate: Authenticate = currentUser) {
       }
     }
 
+    // Prevent duplicate or impossible punches: reject a repeated kind within a
+    // short window and any punch that is older than the previous one.
+    const previousPunch = await db
+      .prepare('SELECT kind, at FROM attendance WHERE owner_sub = ? ORDER BY at DESC LIMIT 1')
+      .bind(user.id)
+      .first<{ kind: string; at: number }>()
+    if (previousPunch) {
+      if (previousPunch.at > Date.now()) {
+        return c.json({ error: 'เวลาของเครื่องไม่ถูกต้อง กรุณาลองใหม่' }, 400)
+      }
+      if (previousPunch.kind === parsed.kind && Date.now() - previousPunch.at < 60_000) {
+        return c.json({ error: 'ลงเวลาซ้ำเร็วเกินไป กรุณารอสักครู่' }, 409)
+      }
+    }
+
     const last = await db
       .prepare(
         'SELECT kind FROM attendance WHERE owner_sub = ? AND day = ? ORDER BY at DESC LIMIT 1',

@@ -280,17 +280,22 @@ export function summarizeDay(
   let inAt: number | null = null
   let outAt: number | null = null
   let totalMs = 0
+  const seen = new Set<string>()
 
   for (const row of sorted) {
     const kind: PunchKind = row.kind === 'out' ? 'out' : 'in'
+    const dedupeKey = `${kind}:${row.at}`
+    if (seen.has(dedupeKey)) continue
+    seen.add(dedupeKey)
     if (kind === 'in') {
-      // A repeated "in" continues the session that is already open.
+      // A repeated "in" while a session is open is ignored so it cannot
+      // extend or duplicate the worked time.
       if (open === null) {
         open = row.at
         if (inAt === null) inAt = row.at
       }
-    } else if (open !== null) {
-      totalMs += Math.max(0, row.at - open)
+    } else if (open !== null && row.at > open) {
+      totalMs += row.at - open
       outAt = row.at
       open = null
     }
