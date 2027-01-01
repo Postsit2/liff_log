@@ -1297,3 +1297,38 @@ test('anomaly can create a correction request', async () => {
   const rowsBody = (await requests.json()) as { requests: { id: string }[] }
   expect(rowsBody.requests.some((row) => row.id === body.id)).toBe(true)
 })
+
+test('QR branch selector keeps the selected branch across refreshes', async () => {
+  const bossEnv = { ...env, MANAGER_LINE_IDS: 'boss, alice' }
+  const asBoss = (path: string, method = 'GET', body?: unknown) =>
+    app.request(
+      `https://app.example.test${path}`,
+      {
+        method,
+        headers: { 'test-user': 'boss', 'Content-Type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      },
+      bossEnv,
+    )
+  await asBoss('/api/team/branches', 'PUT', {
+    branches: [
+      { name: 'สาขา A', lat: 13.7, lon: 100.5, radius: 100 },
+      { name: 'สาขา B', lat: 13.8, lon: 100.6, radius: 100 },
+    ],
+  })
+  const branchesBody = (await (await asBoss('/api/team/branches')).json()) as { branches: { id: string; name: string }[] }
+  const branches = branchesBody.branches
+  const selectedId = branches[0]!.id
+  const link = await asBoss('/api/team/qr-link', 'POST', {})
+  const linkBody = (await link.json()) as { key: string }
+  const first = await (await app.request(`https://app.example.test/api/qr?key=${linkBody.key}&branch=${selectedId}`, {}, env)).json() as { branch: { id: string } }
+  const second = await (await app.request(`https://app.example.test/api/qr?key=${linkBody.key}&branch=${selectedId}`, {}, env)).json() as { branch: { id: string } }
+  expect(first.branch.id).toBe(selectedId)
+  expect(second.branch.id).toBe(selectedId)
+})
+
+test('service worker does not cache partial 206 responses', async () => {
+  const source = await Bun.file('public/sw.js').text()
+  expect(source).toContain("response.status === 200")
+  expect(source).not.toContain("if (response.ok) {")
+})
