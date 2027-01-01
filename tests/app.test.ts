@@ -1118,3 +1118,103 @@ test('permissions come from LINE ID lists, not employee shift', async () => {
     ).status,
   ).toBe(200)
 })
+
+test('LINE settings encrypt token at rest and decrypt for use', async () => {
+  const bossEnv = { ...env, MANAGER_LINE_IDS: 'boss', LINE_ENCRYPTION_KEY: 'test-key' }
+  const asBoss = (path: string, method = 'GET', body?: unknown) =>
+    app.request(
+      `https://app.example.test${path}`,
+      {
+        method,
+        headers: { 'test-user': 'boss', 'Content-Type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      },
+      bossEnv,
+    )
+
+  expect(
+    (await asBoss('/api/settings/line', 'PUT', { enabled: true, token: 'secret-line-token' })).status,
+  ).toBe(200)
+
+  const row = await env.DB!.prepare(
+    "SELECT value FROM settings WHERE key = 'line_channel_access_token'",
+  ).first<{ value: string }>()
+  expect(row?.value).not.toBe('secret-line-token')
+  expect(row?.value?.startsWith('enc:v1:')).toBe(true)
+
+  const settings = (await (await asBoss('/api/settings/line')).json()) as { hasToken: boolean }
+  expect(settings.hasToken).toBe(true)
+
+  // With the key present the token decrypts and the request reaches LINE.
+  expect((await asBoss('/api/settings/line/test', 'POST')).status).toBe(502)
+})
+
+test('LINE settings do not fall back to env when the encryption key is missing', async () => {
+  const bossEnv = { ...env, MANAGER_LINE_IDS: 'boss', LINE_ENCRYPTION_KEY: 'test-key' }
+  const asBoss = (path: string, method = 'GET', body?: unknown) =>
+    app.request(
+      `https://app.example.test${path}`,
+      {
+        method,
+        headers: { 'test-user': 'boss', 'Content-Type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      },
+      bossEnv,
+    )
+  const noKeyEnv = { ...env, MANAGER_LINE_IDS: 'boss' }
+  const asNoKey = (path: string, method = 'GET', body?: unknown) =>
+    app.request(
+      `https://app.example.test${path}`,
+      {
+        method,
+        headers: { 'test-user': 'boss', 'Content-Type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      },
+      noKeyEnv,
+    )
+
+  expect(
+    (await asBoss('/api/settings/line', 'PUT', { enabled: true, token: 'another-secret' })).status,
+  ).toBe(200)
+  expect((await asNoKey('/api/settings/line/test', 'POST')).status).toBe(400)
+})
+
+test('R2 backup list and restore work', async () => {
+  const bossEnv = { ...env, MANAGER_LINE_IDS: 'boss' }
+  const asBoss = (path: string, method = 'GET', body?: unknown) =>
+    app.request(
+      `https://app.example.test${path}`,
+      {
+        method,
+        headers: { 'test-user': 'boss', 'Content-Type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      },
+      bossEnv,
+    )
+
+  const key = 'backups/test-restore.json'
+  const payload = JSON.stringify({
+    attendance: { results: [] },
+    employees: { results: [{ owner_sub: 'backupuser', name: 'Backup User', updated_at: Date.now() }] },
+    settings: { results: [{ key: 'work_start', value: '07:00', updated_at: Date.now() }] },
+    branches: { results: [{ id: 'b1', name: 'Branch 1', lat: 1, lon: 2, radius: 50, created_at: Date.now() }] },
+  })
+  await env.FILES!.put(key, payload, { httpMetadata: { contentType: 'application/json' } })
+
+  const list = (await (await asBoss('/api/admin/backups/r2')).json()) as {
+    backups: { key: string }[]
+  }
+  expect(list.backups.some((item) => item.key === key)).toBe(true)
+
+  const restoreResponse = await asBoss('/api/admin/backup/restore-r2', 'POST', { key })
+  expect(restoreResponse.status).toBe(200)
+  const restored = (await restoreResponse.json()) as {
+    restored: { attendance: number; employees: number; branches: number; settings: number }
+  }
+  expect(restored.restored).toMatchObject({ attendance: 0, employees: 1, branches: 1, settings: 1 })
+
+  const employee = await env.DB!.prepare('SELECT name FROM employees WHERE owner_sub = ?')
+    .bind('backupuser')
+    .first<{ name: string }>()
+  expect(employee?.name).toBe('Backup User')
+})
