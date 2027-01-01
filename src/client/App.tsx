@@ -1500,7 +1500,7 @@ export function App() {
             <p className="pb-2 text-center text-[10.5px] font-medium leading-relaxed text-slate-400">
               เวลาทั้งหมดคิดตามเขตเวลา Asia/Bangkok · บันทึกในระบบขององค์กร
               <span className="mt-0.5 block text-slate-300">เวอร์ชัน {APP_VERSION}</span>
-              <div className="mt-1 flex flex-wrap items-center gap-2">
+              <div className="mt-1 flex flex-col items-center gap-1">
                 <button
                   type="button"
                   onClick={() => setInfoOpen(true)}
