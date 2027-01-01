@@ -26,6 +26,8 @@ export function QrDisplayApp() {
   const lastPunchRef = useRef(0)
   const lastFailureSpeakRef = useRef(0)
   const audioRef = useRef<HTMLAudioElement | null>(null)
+  const wakeLockRef = useRef<any>(null)
+  const [kiosk, setKiosk] = useState(false)
 
   useEffect(() => {
     if (!branches.length || !selectedBranchId) return
@@ -143,6 +145,65 @@ export function QrDisplayApp() {
     }
   }, [key])
 
+  const toggleKiosk = async () => {
+    if (kiosk) {
+      try {
+        await document.exitFullscreen()
+      } catch {
+        // ignore fullscreen errors
+      }
+      try {
+        await wakeLockRef.current?.release()
+      } catch {
+        // ignore wake lock errors
+      }
+      wakeLockRef.current = null
+      setKiosk(false)
+      return
+    }
+    try {
+      if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+        await document.documentElement.requestFullscreen()
+      }
+    } catch {
+      // Fullscreen may be blocked; still try wake lock.
+    }
+    try {
+      if ('wakeLock' in navigator) {
+        wakeLockRef.current = await (navigator as any).wakeLock.request('screen')
+      }
+    } catch {
+      // Wake Lock may be unavailable or blocked.
+    }
+    setKiosk(true)
+  }
+
+  useEffect(() => {
+    if (!kiosk) return
+    const handleVisibility = async () => {
+      if (document.visibilityState !== 'visible') return
+      try {
+        if ('wakeLock' in navigator) {
+          wakeLockRef.current = await (navigator as any).wakeLock.request('screen')
+        }
+      } catch {
+        // ignore wake lock errors
+      }
+    }
+    document.addEventListener('visibilitychange', handleVisibility)
+    return () => document.removeEventListener('visibilitychange', handleVisibility)
+  }, [kiosk])
+
+  useEffect(() => {
+    return () => {
+      try {
+        wakeLockRef.current?.release()
+      } catch {
+        // ignore wake lock errors
+      }
+    }
+  }, [])
+
   const remaining = Math.max(0, Math.ceil((expiresAt - now) / 1000))
 
   const haversine = (lat1: number, lon1: number, lat2: number, lon2: number) => {
@@ -190,6 +251,13 @@ export function QrDisplayApp() {
           <QrCode className="size-5 text-[#06A34A]" />
           QR สำหรับพนักงานลงเวลา
         </h1>
+        <button
+          type="button"
+          onClick={toggleKiosk}
+          className="mt-2 inline-flex h-8 items-center justify-center rounded-xl border border-slate-200 bg-white px-3 text-[11px] font-bold text-slate-600 transition hover:bg-slate-50"
+        >
+          {kiosk ? 'ออกจากโหมดคีออสก์' : 'เปิดโหมดคีออสก์ (เต็มจอ + กันหลับ)'}
+        </button>
         {error ? (
           <div className="mt-5 rounded-2xl bg-rose-50 px-4 py-3 text-left">
             <p className="flex items-start gap-2 text-[12.5px] font-semibold text-rose-600">
