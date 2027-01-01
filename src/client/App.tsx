@@ -425,6 +425,14 @@ export function App() {
   const [queuedCount, setQueuedCount] = useState(0)
   const [pdpaBusy, setPdpaBusy] = useState<'export' | 'delete' | null>(null)
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
+  const [infoOpen, setInfoOpen] = useState(false)
+  useEffect(() => {
+    if (localStorage.getItem('freebuff-info-accepted') !== '1') setInfoOpen(true)
+  }, [])
+  const acceptInfo = () => {
+    localStorage.setItem('freebuff-info-accepted', '1')
+    setInfoOpen(false)
+  }
   const refreshQueuedCount = useCallback(() => {
     const raw = localStorage.getItem('offlinePunchQueue')
     setQueuedCount(parseQueue(raw).length)
@@ -1472,6 +1480,13 @@ export function App() {
             <p className="pb-2 text-center text-[10.5px] font-medium leading-relaxed text-slate-400">
               เวลาทั้งหมดคิดตามเขตเวลา Asia/Bangkok · บันทึกในระบบขององค์กร
               <span className="mt-0.5 block text-slate-300">เวอร์ชัน {APP_VERSION}</span>
+              <button
+                type="button"
+                onClick={() => setInfoOpen(true)}
+                className="mt-1 block text-[10px] font-semibold text-slate-400 underline underline-offset-2 hover:text-slate-600"
+              >
+                การเก็บข้อมูลและการพัฒนาร่วมกับ Freebuff
+              </button>
             </p>
           </div>
         )}
@@ -1613,6 +1628,40 @@ export function App() {
           >
             แตะเพื่อลงเวลา
           </button>
+        </div>
+      </div>
+    )}
+    {infoOpen && (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+        <div className="w-full max-w-md rounded-3xl bg-white p-5 shadow-xl">
+          <p className="text-center text-[15px] font-extrabold text-slate-800">
+            การเก็บข้อมูลและการพัฒนาร่วมกับ Freebuff
+          </p>
+          <div className="mt-3 space-y-2 rounded-2xl border border-slate-100 bg-slate-50 px-4 py-3 text-[12.5px] leading-relaxed text-slate-600">
+            <p>แอปนี้พัฒนาร่วมกับ Freebuff เพื่อบันทึกเวลาทำงานของพนักงาน</p>
+            <p>เราเก็บข้อมูลที่จำเป็น เช่น บัญชี LINE, เวลาเข้า-ออก, รูปถ่ายลงเวลา (ถ้ามี), สาขา/กะ, การลา และคำขอแก้ไขเวลา</p>
+            <p>ข้อมูลใช้เพื่อบันทึกการเข้างาน รายงาน ตรวจสอบ และแจ้งเตือนภายในองค์กร</p>
+            <p>เราไม่ขายข้อมูล และเก็บในระบบขององค์กร/Cloudflare ผู้ใช้สามารถดาวน์โหลดหรือลบบัญชีได้จากหน้านี้</p>
+            <p>การใช้งานต่อถือว่าคุณยอมรับข้อความนี้</p>
+          </div>
+          <div className="mt-4 flex gap-2">
+            {localStorage.getItem('freebuff-info-accepted') === '1' && (
+              <button
+                type="button"
+                onClick={() => setInfoOpen(false)}
+                className="flex h-11 flex-1 items-center justify-center rounded-2xl border border-slate-200 bg-white text-[13px] font-bold text-slate-600"
+              >
+                ปิด
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={acceptInfo}
+              className="flex h-11 flex-1 items-center justify-center rounded-2xl bg-[#06C755] text-[13px] font-extrabold text-white transition hover:bg-[#05b34c]"
+            >
+              ยอมรับ
+            </button>
+          </div>
         </div>
       </div>
     )}
