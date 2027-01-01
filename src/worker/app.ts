@@ -2868,7 +2868,11 @@ export function createApp(authenticate: Authenticate = currentUser) {
     const db = c.get('db')
     const enabled = await getSetting(db, 'line_enabled')
     const token = await getSetting(db, 'line_channel_access_token')
-    return c.json({ enabled: enabled === null ? true : enabled === 'true', hasToken: Boolean(token || c.env.LINE_CHANNEL_ACCESS_TOKEN) })
+    const hasToken =
+      token === null
+        ? Boolean(c.env.LINE_CHANNEL_ACCESS_TOKEN)
+        : Boolean(token.trim())
+    return c.json({ enabled: enabled === null ? true : enabled === 'true', hasToken })
   })
 
   app.put('/api/settings/line', async (c) => {
