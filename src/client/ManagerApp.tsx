@@ -70,6 +70,9 @@ import {
   testLineSettings,
   listR2Backups,
   restoreR2Backup,
+  getAnomalies,
+  acknowledgeAnomaly,
+  type PersistedAnomaly,
   type TelegramSettings,
   type LineSettings,
   type R2Backup,
@@ -1207,6 +1210,10 @@ export function ManagerApp() {
   const [loadingR2Backups, setLoadingR2Backups] = useState(false)
   const [restoringR2Key, setRestoringR2Key] = useState<string | null>(null)
   const [backupMessage, setBackupMessage] = useState<string | null>(null)
+  const [anomalyRows, setAnomalyRows] = useState<PersistedAnomaly[]>([])
+  const [loadingAnomalies, setLoadingAnomalies] = useState(false)
+  const [anomalyMemberFilter, setAnomalyMemberFilter] = useState('')
+  const [anomalyMessage, setAnomalyMessage] = useState<string | null>(null)
   const [telegramMessage, setTelegramMessage] = useState<string | null>(null)
   const [webhookMessage, setWebhookMessage] = useState<string | null>(null)
   const [connectingWebhook, setConnectingWebhook] = useState(false)
@@ -1333,10 +1340,47 @@ export function ManagerApp() {
     }
   }, [session, token, date, month])
 
+  const loadAnomalies = useCallback(async () => {
+    if (!token || !session?.canManage) return
+    setLoadingAnomalies(true)
+    setAnomalyMessage(null)
+    try {
+      setAnomalyRows(await getAnomalies(token, date, anomalyMemberFilter || undefined))
+    } catch (caught) {
+      setAnomalyMessage(messageOf(caught))
+    } finally {
+      setLoadingAnomalies(false)
+    }
+  }, [token, session, date, anomalyMemberFilter])
+
   useEffect(() => {
     if (booting) return
     void load()
   }, [booting, load])
+
+  useEffect(() => {
+    if (booting || !session?.canManage) return
+    void loadAnomalies()
+  }, [booting, session, loadAnomalies])
+
+  const acknowledgeAnomalyItem = useCallback(
+    async (id: string) => {
+      if (!token) return
+      setBusyId(id)
+      setAnomalyMessage(null)
+      try {
+        await acknowledgeAnomaly(token, id)
+        setAnomalyRows((rows) =>
+          rows.map((row) => (row.id === id ? { ...row, acknowledged: true } : row)),
+        )
+      } catch (caught) {
+        setAnomalyMessage(messageOf(caught))
+      } finally {
+        setBusyId(null)
+      }
+    },
+    [token],
+  )
 
   const changeDate = useCallback((next: string) => {
     if (!next) return
@@ -2572,6 +2616,79 @@ export function ManagerApp() {
             />
 
             <AnomalySection report={report} />
+
+            <section className="mt-3 rounded-[26px] border border-white bg-white/90 p-4 shadow-[0_20px_50px_-44px_rgba(15,23,42,0.4)]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-[13px] font-extrabold text-slate-800">ความผิดปกติที่บันทึก</h2>
+                <button
+                  type="button"
+                  onClick={() => void loadAnomalies()}
+                  disabled={loadingAnomalies}
+                  className="inline-flex h-9 items-center justify-center rounded-xl border border-slate-200 bg-white px-3 text-[11.5px] font-bold text-slate-600 transition hover:bg-slate-50 disabled:opacity-60"
+                >
+                  {loadingAnomalies ? 'กำลังโหลด…' : 'โหลดรายการ'}
+                </button>
+              </div>
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <select
+                  value={anomalyMemberFilter}
+                  onChange={(event) => setAnomalyMemberFilter(event.target.value)}
+                  className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-[11.5px] font-semibold text-slate-600"
+                >
+                  <option value="">ทุกสมาชิก</option>
+                  {report?.members.map((member) => (
+                    <option key={member.id} value={member.id}>
+                      {member.name}
+                    </option>
+                  ))}
+                </select>
+                <span className="text-[11px] text-slate-500">วันที่: {date}</span>
+              </div>
+              {anomalyMessage && (
+                <p className="mt-2 text-[11.5px] font-semibold text-rose-600">{anomalyMessage}</p>
+              )}
+              {anomalyRows.length === 0 ? (
+                <p className="mt-2 text-[11px] text-slate-500">ไม่พบความผิดปกติ</p>
+              ) : (
+                <ul className="mt-2 space-y-2">
+                  {anomalyRows.map((item) => {
+                    const labels: Record<string, string> = {
+                      duplicate_punch: 'ลงเวลาซ้ำ',
+                      suspicious_travel: 'เดินทางเป็นไปไม่ได้',
+                      shared_device: 'ใช้อุปกรณ์ร่วม',
+                    }
+                    return (
+                      <li
+                        key={item.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50 px-3 py-2"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-[11.5px] font-bold text-slate-700">
+                            {item.memberName} · {labels[item.type] ?? item.type}
+                          </p>
+                          <p className="text-[10.5px] text-slate-500">
+                            {new Date(item.at).toLocaleString('th-TH')}
+                            {item.detail ? ` · ${item.detail}` : ''}
+                          </p>
+                        </div>
+                        {item.acknowledged ? (
+                          <span className="text-[11px] font-bold text-emerald-600">รับทราบแล้ว</span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void acknowledgeAnomalyItem(item.id)}
+                            disabled={busyId === item.id}
+                            className="inline-flex h-8 items-center justify-center rounded-xl border border-slate-200 bg-white px-3 text-[11px] font-bold text-slate-600 transition hover:bg-slate-50 disabled:opacity-60"
+                          >
+                            {busyId === item.id ? 'กำลัง...' : 'รับทราบ'}
+                          </button>
+                        )}
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+            </section>
 
             <section className="mt-3 rounded-[26px] border border-white bg-white/90 p-4 shadow-[0_20px_50px_-44px_rgba(15,23,42,0.4)]">
               <div className="flex items-center justify-between gap-2">

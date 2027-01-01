@@ -711,3 +711,33 @@ export async function restoreR2Backup(token: string | null, key: string): Promis
   return body.restored
 }
 
+export type PersistedAnomaly = {
+  id: string
+  memberId: string
+  memberName: string
+  type: string
+  detail: string | null
+  at: number
+  acknowledged: boolean
+}
+
+export async function getAnomalies(
+  token: string | null,
+  date: string,
+  memberId?: string,
+): Promise<PersistedAnomaly[]> {
+  const query = new URLSearchParams({ date })
+  if (memberId) query.set('memberId', memberId)
+  const response = await fetch(`/api/team/anomalies?${query}`, request(token))
+  const body = await readJson<{ anomalies: PersistedAnomaly[] }>(response)
+  return body.anomalies
+}
+
+export async function acknowledgeAnomaly(token: string | null, id: string): Promise<void> {
+  const response = await fetch(
+    '/api/team/anomalies/ack',
+    request(token, { method: 'POST', body: JSON.stringify({ id }) }),
+  )
+  await readJson<{ ok: boolean }>(response)
+}
+

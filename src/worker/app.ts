@@ -1598,6 +1598,65 @@ export function createApp(authenticate: Authenticate = currentUser) {
     return { date, month }
   }
 
+  app.get('/api/team/anomalies', async (c) => {
+    const db = c.get('db')
+    const date = c.req.query('date') || dayKeyOf(Date.now())
+    if (!isDayKey(date)) return c.json({ error: 'รูปแบบวันที่ไม่ถูกต้อง' }, 400)
+    const memberId = c.req.query('memberId') || null
+    const anomalyActions = ['duplicate_punch', 'suspicious_travel', 'shared_device']
+    const rows = await db
+      .prepare(
+        `SELECT id, actor_sub, action, detail, at FROM audit_log WHERE action IN (${anomalyActions.map(() => '?').join(',')})`,
+      )
+      .bind(...anomalyActions)
+      .all<{ id: string; actor_sub: string; action: string; detail: string | null; at: number }>()
+    const ackRows = await db
+      .prepare("SELECT detail FROM audit_log WHERE action = 'anomaly_acknowledged'")
+      .all<{ detail: string | null }>()
+    const acked = new Set(ackRows.results.map((row) => row.detail).filter(Boolean))
+    const employees = await db
+      .prepare('SELECT owner_sub, name FROM employees')
+      .all<{ owner_sub: string; name: string }>()
+    const nameBy = new Map(employees.results.map((row) => [row.owner_sub, row.name]))
+    const anomalies = rows.results
+      .filter((row) => dayKeyOf(row.at) === date)
+      .filter((row) => !memberId || row.actor_sub === memberId)
+      .map((row) => ({
+        id: row.id,
+        memberId: row.actor_sub,
+        memberName: nameBy.get(row.actor_sub) ?? row.actor_sub,
+        type: row.action,
+        detail: row.detail,
+        at: row.at,
+        acknowledged: acked.has(row.id),
+      }))
+    return c.json({ anomalies })
+  })
+
+  app.post('/api/team/anomalies/ack', async (c) => {
+    const denied = await guard(c, authenticate, 'team')
+    if (denied) return denied
+    const db = c.get('db')
+    const user = c.get('user')
+    const body = (await c.req.json().catch(() => null)) as { id?: unknown } | null
+    const id = typeof body?.id === 'string' ? body.id : null
+    if (!id) return c.json({ error: 'ไม่พบรายการ' }, 400)
+    const anomalyActions = ['duplicate_punch', 'suspicious_travel', 'shared_device']
+    const row = await db
+      .prepare(
+        `SELECT id FROM audit_log WHERE id = ? AND action IN (${anomalyActions.map(() => '?').join(',')})`,
+      )
+      .bind(id, ...anomalyActions)
+      .first<{ id: string }>()
+    if (!row) return c.json({ error: 'ไม่พบความผิดปกติ' }, 404)
+    const existing = await db
+      .prepare("SELECT id FROM audit_log WHERE action = 'anomaly_acknowledged' AND detail = ?")
+      .bind(id)
+      .first<{ id: string }>()
+    if (!existing) await insertAudit(db, user.id, 'anomaly_acknowledged', id)
+    return c.json({ ok: true })
+  })
+
   app.get('/api/team/new-count', async (c) => {
     const count = await countNewEmployees(c.get('db'))
     return c.json({ count })
