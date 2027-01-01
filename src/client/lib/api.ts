@@ -258,20 +258,22 @@ export async function createQrToken(
 
 export async function getQrDisplayLink(
   token: string | null,
+  branchId?: string | null,
 ): Promise<{ url: string }> {
   const response = await fetch(
     '/api/team/qr-link',
-    request(token, { method: 'POST', body: JSON.stringify({}) }),
+    request(token, { method: 'POST', body: JSON.stringify(branchId ? { branchId } : {}) }),
   )
   return readJson<{ url: string }>(response)
 }
 
 export async function resetQrDisplayLink(
   token: string | null,
+  branchId?: string | null,
 ): Promise<{ url: string }> {
   const response = await fetch(
     '/api/team/qr-link/reset',
-    request(token, { method: 'POST', body: JSON.stringify({}) }),
+    request(token, { method: 'POST', body: JSON.stringify(branchId ? { branchId } : {}) }),
   )
   return readJson<{ url: string }>(response)
 }
@@ -279,6 +281,7 @@ export async function resetQrDisplayLink(
 /** Public feed for the QR display page (/qr?key=...); no login needed. */
 export async function fetchQrForDisplay(
   key: string,
+  branchId?: string | null,
 ): Promise<{
   token: string
   expiresAt: number
@@ -286,7 +289,9 @@ export async function fetchQrForDisplay(
   lastPunchAt?: number
   branch?: { id?: string; name: string; lat: number; lon: number; radius: number } | null
 }> {
-  const response = await fetch(`/api/qr?key=${encodeURIComponent(key)}`)
+  const query = new URLSearchParams({ key })
+  if (branchId) query.set('branch', branchId)
+  const response = await fetch(`/api/qr?${query.toString()}`)
   return readJson<{
     token: string
     expiresAt: number
@@ -325,6 +330,17 @@ export async function saveQrMode(
   const response = await fetch(
     '/api/team/settings',
     request(token, { method: 'PUT', body: JSON.stringify({ qrMode }) }),
+  )
+  await readJson<{ ok: boolean }>(response)
+}
+
+export async function saveQrBranchId(
+  token: string | null,
+  branchId: string | null,
+): Promise<void> {
+  const response = await fetch(
+    '/api/team/settings',
+    request(token, { method: 'PUT', body: JSON.stringify({ qrBranchId: branchId }) }),
   )
   await readJson<{ ok: boolean }>(response)
 }
@@ -617,6 +633,11 @@ export type TelegramSettings = {
   hasToken: boolean
 }
 
+export type LineSettings = {
+  enabled: boolean
+  hasToken: boolean
+}
+
 export async function getTelegramSettings(token: string | null): Promise<TelegramSettings> {
   const response = await fetch('/api/settings/telegram', request(token))
   return readJson<TelegramSettings>(response)
@@ -642,6 +663,28 @@ export async function testTelegramSettings(token: string | null): Promise<void> 
 export async function connectTelegramWebhook(token: string | null): Promise<{ url: string }> {
   const response = await fetch('/api/settings/telegram/webhook', request(token, { method: 'POST' }))
   return readJson<{ ok: boolean; url: string }>(response)
+}
+
+export async function getLineSettings(token: string | null): Promise<LineSettings> {
+  const response = await fetch('/api/settings/line', request(token))
+  return readJson<LineSettings>(response)
+}
+
+export async function saveLineSettings(
+  token: string | null,
+  settings: { enabled: boolean; token?: string },
+): Promise<void> {
+  const response = await fetch('/api/settings/line', request(token, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled: settings.enabled, token: settings.token }),
+  }))
+  await readJson<{ ok: boolean }>(response)
+}
+
+export async function testLineSettings(token: string | null): Promise<void> {
+  const response = await fetch('/api/settings/line/test', request(token, { method: 'POST' }))
+  await readJson<{ ok: boolean }>(response)
 }
 
 export async function notifyDaily(token: string | null): Promise<void> {

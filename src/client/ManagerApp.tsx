@@ -56,6 +56,7 @@ import {
   saveWorkStart,
   saveQrMode,
   saveQrAnnouncements,
+  saveQrBranchId,
   createQrToken,
   getQrDisplayLink,
   resetQrDisplayLink,
@@ -64,7 +65,11 @@ import {
   saveTelegramSettings,
   testTelegramSettings,
   connectTelegramWebhook,
+  getLineSettings,
+  saveLineSettings,
+  testLineSettings,
   type TelegramSettings,
+  type LineSettings,
 } from './lib/api'
 import {
   clockTime,
@@ -1129,6 +1134,9 @@ export function ManagerApp() {
   const [savingQr, setSavingQr] = useState(false)
   const [qrAnnouncements, setQrAnnouncements] = useState<QrAnnouncement[]>([])
   const [savingAnnouncement, setSavingAnnouncement] = useState(false)
+  const [branches, setBranches] = useState<{ id?: string; name: string; lat: number; lon: number; radius: number }[]>([])
+  const [qrBranchId, setQrBranchId] = useState<string>('')
+  const [savingQrBranch, setSavingQrBranch] = useState(false)
   const [showQr, setShowQr] = useState(false)
   const [audit, setAudit] = useState<
     { id: string; actor: string; action: string; detail: string | null; at: number }[]
@@ -1175,6 +1183,11 @@ export function ManagerApp() {
   const [telegramBotToken, setTelegramBotToken] = useState('')
   const [telegramHasToken, setTelegramHasToken] = useState(false)
   const [savingTelegram, setSavingTelegram] = useState(false)
+  const [lineEnabled, setLineEnabled] = useState(true)
+  const [lineToken, setLineToken] = useState('')
+  const [lineHasToken, setLineHasToken] = useState(false)
+  const [savingLine, setSavingLine] = useState(false)
+  const [lineMessage, setLineMessage] = useState<string | null>(null)
   const [telegramMessage, setTelegramMessage] = useState<string | null>(null)
   const [webhookMessage, setWebhookMessage] = useState<string | null>(null)
   const [connectingWebhook, setConnectingWebhook] = useState(false)
@@ -1233,6 +1246,12 @@ export function ManagerApp() {
       setWorkStart(next.workStart)
       setQrMode(next.qrMode ?? 'off')
       setQrAnnouncements(next.qrAnnouncements ?? [])
+      setQrBranchId(next.qrBranchId ?? '')
+      if (session?.canManage) {
+        getBranches(token)
+          .then((items) => setBranches(items))
+          .catch(() => {})
+      }
       if (session.canManage) {
         void acknowledgeNewEmployees(token).catch(() => {})
         setOfficeLat(next.office.lat === null ? '' : String(next.office.lat))
@@ -1280,6 +1299,13 @@ export function ManagerApp() {
         } catch {
           // ignore
         }
+        try {
+          const line = await getLineSettings(token)
+          setLineEnabled(line.enabled)
+          setLineHasToken(line.hasToken)
+        } catch {
+          // ignore
+        }
       }
     } catch (caught) {
       setError(messageOf(caught))
@@ -1321,6 +1347,19 @@ export function ManagerApp() {
         .then(() => load())
         .catch((caught) => setError(messageOf(caught)))
         .finally(() => setSavingQr(false))
+    },
+    [token, load],
+  )
+
+  const changeQrBranch = useCallback(
+    (value: string) => {
+      setQrBranchId(value)
+      setSavingQrBranch(true)
+      setError(null)
+      saveQrBranchId(token, value || null)
+        .then(() => load())
+        .catch((caught) => setError(messageOf(caught)))
+        .finally(() => setSavingQrBranch(false))
     },
     [token, load],
   )
@@ -1523,6 +1562,37 @@ export function ManagerApp() {
       setSavingTelegram(false)
     }
   }, [savingTelegram, token, telegramEnabled, telegramChatId, telegramBotToken])
+
+  const saveLine = useCallback(async () => {
+    if (savingLine) return
+    setSavingLine(true)
+    setLineMessage(null)
+    setError(null)
+    try {
+      await saveLineSettings(token, {
+        enabled: lineEnabled,
+        token: lineToken || undefined,
+      })
+      if (lineToken) setLineHasToken(true)
+      setLineToken('')
+      setLineMessage('บันทึกการตั้งค่า LINE API แล้ว')
+    } catch (caught) {
+      setError(messageOf(caught))
+    } finally {
+      setSavingLine(false)
+    }
+  }, [savingLine, token, lineEnabled, lineToken])
+
+  const testLine = useCallback(async () => {
+    setLineMessage(null)
+    setError(null)
+    try {
+      await testLineSettings(token)
+      setLineMessage('ส่งข้อความทดสอบ LINE สำเร็จ')
+    } catch (caught) {
+      setError(messageOf(caught))
+    }
+  }, [token])
 
   const testTelegram = useCallback(async () => {
     setTelegramMessage(null)
@@ -1832,6 +1902,24 @@ export function ManagerApp() {
                       <option value="off">ปิด — ไม่ต้องสแกน</option>
                       <option value="on">เปิด — ต้องสแกนทุกครั้ง</option>
                       <option value="auto">อัตโนมัติ — ก่อน 06:00 ไม่ต้องสแกน (ต้องอยู่ในพื้นที่)</option>
+                    </select>
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="flex items-center gap-1 text-[10.5px] font-bold text-slate-400">
+                      สาขาสำหรับหน้า /qr
+                      {savingQrBranch && <Loader2 className="size-2.5 animate-spin" />}
+                    </span>
+                    <select
+                      value={qrBranchId}
+                      onChange={(event) => changeQrBranch(event.target.value)}
+                      className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-[12.5px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
+                    >
+                      <option value="">สาขาแรก (ค่าเริ่มต้น)</option>
+                      {branches.map((branch) => (
+                        <option key={branch.id ?? branch.name} value={branch.id ?? ''}>
+                          {branch.name}
+                        </option>
+                      ))}
                     </select>
                   </label>
                   <button
@@ -2154,6 +2242,58 @@ export function ManagerApp() {
                 {webhookMessage && (
                   <p className="mt-2 text-[11.5px] font-semibold text-emerald-600">{webhookMessage}</p>
                 )}
+              </section>
+            )}
+
+            {session?.canManage && (
+              <section className="mt-3 rounded-[26px] border border-white bg-white/90 p-4 shadow-[0_20px_50px_-44px_rgba(15,23,42,0.4)]">
+                <h2 className="text-[13px] font-extrabold text-slate-800">LINE Messaging API</h2>
+                <p className="mt-1 text-[11px] font-medium text-slate-400">
+                  ใช้ส่งการแจ้งเตือนผ่าน LINE (สรุปรายวัน, การอนุมัติคำขอ, แจ้งเตือนข้อผิดพลาด)
+                </p>
+                <label className="mt-3 flex items-center gap-2 text-[12px] font-semibold text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={lineEnabled}
+                    onChange={(event) => setLineEnabled(event.target.checked)}
+                    className="size-4"
+                  />
+                  เปิดใช้งาน LINE API
+                </label>
+                <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                  <label className="block sm:col-span-2">
+                    <span className="text-[11px] font-bold text-slate-500">
+                      Channel access token {lineHasToken ? '(มีอยู่แล้ว)' : ''}
+                    </span>
+                    <input
+                      type="password"
+                      value={lineToken}
+                      onChange={(event) => setLineToken(event.target.value)}
+                      placeholder={lineHasToken ? 'เว้นว่างเพื่อเก็บค่าเดิม' : 'Channel access token'}
+                      className="mt-1 h-9 w-full rounded-xl border border-slate-200 px-3 text-[12px]"
+                    />
+                  </label>
+                </div>
+                {lineMessage && (
+                  <p className="mt-2 text-[11.5px] font-semibold text-emerald-600">{lineMessage}</p>
+                )}
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={savingLine}
+                    onClick={() => void saveLine()}
+                    className="h-9 rounded-xl bg-[#06C755] px-3 text-[11.5px] font-bold text-white transition hover:bg-[#05b34c] disabled:opacity-60"
+                  >
+                    {savingLine ? 'กำลังบันทึก…' : 'บันทึก'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void testLine()}
+                    className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-[11.5px] font-bold text-slate-700 transition hover:bg-slate-50"
+                  >
+                    ทดสอบส่งข้อความ
+                  </button>
+                </div>
               </section>
             )}
 

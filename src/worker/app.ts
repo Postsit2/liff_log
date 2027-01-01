@@ -537,7 +537,7 @@ const buildTeamReport = async (
 ): Promise<TeamReport> => {
   const monthStartMs = Date.parse(`${month}-01T00:00:00+07:00`)
   const monthEndMs = Date.parse(`${lastDayOfMonth(month)}T23:59:59+07:00`)
-  const [employees, monthRows, leaveRows, holidayRows, auditRows, savedStart, officeLat, officeLon, officeRadius, savedShifts, savedQrMode, savedQrAnnouncements, savedLegacyAnnouncement, savedLockedMonths] =
+  const [employees, monthRows, leaveRows, holidayRows, auditRows, savedStart, officeLat, officeLon, officeRadius, savedShifts, savedQrMode, savedQrAnnouncements, savedLegacyAnnouncement, savedLockedMonths, savedQrBranchId] =
     await Promise.all([
       db
         .prepare('SELECT owner_sub, name, picture, shift FROM employees ORDER BY name')
@@ -569,6 +569,7 @@ const buildTeamReport = async (
       getSetting(db, QR_ANNOUNCEMENTS_KEY),
       getSetting(db, QR_ANNOUNCEMENT_KEY),
       getSetting(db, LOCKED_MONTHS_KEY),
+      getSetting(db, 'qr_branch_id'),
     ])
 
   const candidate = savedStart ?? env.WORK_START_TIME ?? WORK_START_DEFAULT
@@ -696,6 +697,7 @@ const buildTeamReport = async (
     workStart,
     qrMode: readQrMode(savedQrMode),
     qrAnnouncements: parseAnnouncements(savedQrAnnouncements, savedLegacyAnnouncement),
+    qrBranchId: savedQrBranchId?.trim() || null,
     office: {
       lat: officeLat ? Number(officeLat) : null,
       lon: officeLon ? Number(officeLon) : null,
@@ -1775,6 +1777,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
       'officeRadius',
       'qrMode',
       'qrAnnouncements',
+      'qrBranchId',
       'lockedMonths',
     ])
     if (Object.keys(record).some((key) => !allowed.has(key)))
@@ -1866,6 +1869,14 @@ export function createApp(authenticate: Authenticate = currentUser) {
         'qr_announcements_changed',
         items.map((item) => item.text).join(' | ').slice(0, 500) || null,
       )
+    }
+    if (record.qrBranchId !== undefined) {
+      if (record.qrBranchId !== null && typeof record.qrBranchId !== 'string')
+        return c.json({ error: 'รหัสสาขาไม่ถูกต้อง' }, 400)
+      const value =
+        typeof record.qrBranchId === 'string' ? record.qrBranchId.trim() : ''
+      await setSetting(db, 'qr_branch_id', value)
+      await insertAudit(db, user.id, 'qr_branch_changed', value || null)
     }
     if (record.lockedMonths !== undefined) {
       if (!Array.isArray(record.lockedMonths))
@@ -2306,23 +2317,29 @@ export function createApp(authenticate: Authenticate = currentUser) {
   /** Stable link a manager can send to another device (e.g. a shop tablet). */
   app.post('/api/team/qr-link', async (c) => {
     const db = c.get('db')
+    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null
+    const branchId =
+      body && typeof body.branchId === 'string' ? body.branchId.trim() : ''
     let key = await getSetting(db, QR_DISPLAY_KEY_KEY)
     if (!key) {
       key = crypto.randomUUID().replace(/-/g, '') + crypto.randomUUID().replace(/-/g, '')
       await setSetting(db, QR_DISPLAY_KEY_KEY, key)
       await insertAudit(db, c.get('user').id, 'qr_link_created', null)
     }
-    const url = `${new URL(c.req.url).origin}/qr?key=${key}`
+    const url = `${new URL(c.req.url).origin}/qr?key=${key}${branchId ? `&branch=${encodeURIComponent(branchId)}` : ''}`
     return c.json({ url, key })
   })
 
   /** Invalidates the old display link and creates a new one. */
   app.post('/api/team/qr-link/reset', async (c) => {
     const db = c.get('db')
+    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null
+    const branchId =
+      body && typeof body.branchId === 'string' ? body.branchId.trim() : ''
     const key = crypto.randomUUID().replace(/-/g, '') + crypto.randomUUID().replace(/-/g, '')
     await setSetting(db, QR_DISPLAY_KEY_KEY, key)
     await insertAudit(db, c.get('user').id, 'qr_link_reset', null)
-    const url = `${new URL(c.req.url).origin}/qr?key=${key}`
+    const url = `${new URL(c.req.url).origin}/qr?key=${key}${branchId ? `&branch=${encodeURIComponent(branchId)}` : ''}`
     return c.json({ url, key })
   })
 
@@ -2350,8 +2367,17 @@ export function createApp(authenticate: Authenticate = currentUser) {
         const branchRows = await db
           .prepare('SELECT id, name, lat, lon, radius FROM branches ORDER BY name')
           .all<{ id: string; name: string; lat: number; lon: number; radius: number }>()
-        const selectedId = await getSetting(db, 'qr_branch_id')
-        let branch = (branchRows.results ?? []).find((b) => b.id === selectedId) ?? (branchRows.results ?? [])[0] ?? null
+        const branchParam = c.req.query('branch')?.trim() || ''
+        const storedId = await getSetting(db, 'qr_branch_id')
+        const candidateId = branchParam || storedId || ''
+        let branch =
+          (branchRows.results ?? []).find((b) => b.id === candidateId) ||
+          (branchParam ? null : (branchRows.results ?? [])[0]) ||
+          null
+        if (branchParam && !branch) {
+          // Fall back to stored/default if the requested branch is unknown.
+          branch = (branchRows.results ?? []).find((b) => b.id === storedId) ?? (branchRows.results ?? [])[0] ?? null
+        }
         if (!branch) {
           const lat = await getSetting(db, 'office_lat')
           const lon = await getSetting(db, 'office_lon')
@@ -2746,9 +2772,9 @@ export function createApp(authenticate: Authenticate = currentUser) {
   app.post('/api/team/notify-daily', async (c) => {
     const denied = await guard(c, authenticate, 'admin')
     if (denied) return denied
-    const token = c.env.LINE_CHANNEL_ACCESS_TOKEN
-    if (!token) return c.json({ error: 'ยังไม่ได้ตั้งค่า Messaging API' }, 503)
     const db = c.get('db')
+    const { enabled, token } = await getLineApiSettings(db, c.env)
+    if (!enabled || !token) return c.json({ error: 'ยังไม่ได้ตั้งค่า Messaging API' }, 503)
     const user = c.get('user')
     const today = dayKeyOf(Date.now())
     const report = await buildReport(c, today, today.slice(0, 7))
@@ -2828,6 +2854,56 @@ export function createApp(authenticate: Authenticate = currentUser) {
       if (!response.ok) return c.json({ error: 'ส่งข้อความไม่สำเร็จ' }, 502)
     } catch {
       return c.json({ error: 'เชื่อมต่อ Telegram ไม่ได้' }, 502)
+    }
+    return c.json({ ok: true })
+  })
+
+  /* --------------------------- line api settings --------------------------- */
+
+  app.get('/api/settings/line', async (c) => {
+    const denied = await guard(c, authenticate, 'admin')
+    if (denied) return denied
+    const db = c.get('db')
+    const enabled = await getSetting(db, 'line_enabled')
+    const token = await getSetting(db, 'line_channel_access_token')
+    return c.json({ enabled: enabled === null ? true : enabled === 'true', hasToken: Boolean(token || c.env.LINE_CHANNEL_ACCESS_TOKEN) })
+  })
+
+  app.put('/api/settings/line', async (c) => {
+    const denied = await guard(c, authenticate, 'admin')
+    if (denied) return denied
+    const body: unknown = await c.req.json().catch(() => null)
+    if (!body || typeof body !== 'object' || Array.isArray(body))
+      return c.json({ error: 'ข้อมูลไม่ถูกต้อง' }, 400)
+    const record = body as Record<string, unknown>
+    if (typeof record.enabled !== 'boolean')
+      return c.json({ error: 'ข้อมูลไม่ถูกต้อง' }, 400)
+    if (record.token !== undefined && typeof record.token !== 'string')
+      return c.json({ error: 'ข้อมูลไม่ถูกต้อง' }, 400)
+    const db = c.get('db')
+    await setSetting(db, 'line_enabled', String(record.enabled))
+    if (typeof record.token === 'string' && record.token.trim()) {
+      await setSetting(db, 'line_channel_access_token', record.token.trim())
+    }
+    return c.json({ ok: true })
+  })
+
+  app.post('/api/settings/line/test', async (c) => {
+    const denied = await guard(c, authenticate, 'admin')
+    if (denied) return denied
+    const db = c.get('db')
+    const user = c.get('user')
+    const { enabled, token } = await getLineApiSettings(db, c.env)
+    if (!enabled || !token) return c.json({ error: 'ยังไม่ได้ตั้งค่า LINE API' }, 400)
+    try {
+      const response = await fetch('https://api.line.me/v2/bot/message/push', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ to: user.id, messages: [{ type: 'text', text: 'ทดสอบการส่งข้อความ LINE' }] }),
+      })
+      if (!response.ok) return c.json({ error: 'ส่งข้อความไม่สำเร็จ' }, 502)
+    } catch {
+      return c.json({ error: 'เชื่อมต่อ LINE ไม่ได้' }, 502)
     }
     return c.json({ ok: true })
   })
@@ -2918,6 +2994,10 @@ export function createApp(authenticate: Authenticate = currentUser) {
         '/editannounce <id> <ข้อความ> - แก้ไขประกาศ\n' +
         '/delannounce <id> - ลบประกาศ\n' +
         '/requests - ดูคำขอลารอพิจารณา\n' +
+        '/lineon - เปิด LINE API\n' +
+        '/lineoff - ปิด LINE API\n' +
+        '/lineset <token> - แก้ไข LINE API token\n' +
+        '/linestatus - สถานะ LINE API\n' +
         '/approve <L|C> <id> [เหตุผล] - อนุมัติคำขอ (L=ลา C=แก้เวลา)\n' +
         '/reject <L|C> <id> [เหตุผล] - ปฏิเสธคำขอ\n' +
         '/help - แสดงคำสั่ง'
@@ -3171,6 +3251,54 @@ export function createApp(authenticate: Authenticate = currentUser) {
           }
         }
       }
+    } else if (
+      command === '/line' ||
+      command === '/lineapi' ||
+      command === '/lineon' ||
+      command === '/lineoff' ||
+      command === '/lineset' ||
+      command === '/linestatus' ||
+      command === '/lineclear'
+    ) {
+      let action = ''
+      let rest = args
+      if (command === '/lineon') action = 'on'
+      else if (command === '/lineoff') action = 'off'
+      else if (command === '/lineset') action = 'set'
+      else if (command === '/linestatus') action = 'status'
+      else if (command === '/lineclear') action = 'clear'
+      else {
+        const [sub, ...parts] = args.split(/\s+/)
+        action = (sub || '').toLowerCase()
+        rest = parts.join(' ').trim()
+      }
+      if (action === 'on') {
+        await setSetting(db, 'line_enabled', 'true')
+        reply = 'เปิด LINE API แล้ว'
+      } else if (action === 'off') {
+        await setSetting(db, 'line_enabled', 'false')
+        reply = 'ปิด LINE API แล้ว'
+      } else if (action === 'set') {
+        if (!rest) {
+          reply = 'ใช้: /lineset <token> หรือ /line set <token>'
+        } else {
+          await setSetting(db, 'line_channel_access_token', rest)
+          await setSetting(db, 'line_enabled', 'true')
+          reply = 'บันทึก LINE API token แล้ว และเปิดใช้งาน'
+        }
+      } else if (action === 'clear') {
+        await setSetting(db, 'line_channel_access_token', '')
+        await setSetting(db, 'line_enabled', 'false')
+        reply = 'ลบ LINE API token และปิดใช้งานแล้ว'
+      } else if (action === 'status') {
+        const enabledRaw = await getSetting(db, 'line_enabled')
+        const tokenRaw = await getSetting(db, 'line_channel_access_token')
+        const enabled = enabledRaw === null ? true : enabledRaw === 'true'
+        const hasToken = Boolean((tokenRaw && tokenRaw.trim()) || c.env.LINE_CHANNEL_ACCESS_TOKEN)
+        reply = `LINE API: ${enabled ? 'เปิด' : 'ปิด'}\nToken: ${hasToken ? 'มี' : 'ไม่มี'}`
+      } else {
+        reply = 'ใช้: /line on | /line off | /line set <token> | /line status'
+      }
     } else {
       reply = 'ไม่รู้จักคำสั่ง พิมพ์ /help เพื่อดูคำสั่ง'
     }
@@ -3227,8 +3355,9 @@ export async function notifyErrorAlert(
   path: string | null,
   message: string,
 ): Promise<void> {
-  const token = env.LINE_CHANNEL_ACCESS_TOKEN
-  if (!token) return
+  const db = env.DB
+  const { enabled, token } = await getLineApiSettings(db, env)
+  if (!enabled || !token) return
   const now = Date.now()
   if (now - lastErrorAlertAt < 60_000) return
   if (env.DB) {
@@ -3261,11 +3390,11 @@ export async function notifyErrorAlert(
 }
 
 export async function runDailyNotify(env: Env): Promise<void> {
-  const token = env.LINE_CHANNEL_ACCESS_TOKEN
-  if (!token) return
   const db = env.DB
   if (!db) return
   await ensureSchema(db)
+  const { enabled, token } = await getLineApiSettings(db, env)
+  if (!enabled || !token) return
   const today = dayKeyOf(Date.now())
   const month = today.slice(0, 7)
   const report = await buildTeamReport(db, env, today, month, 'line')
@@ -3381,10 +3510,40 @@ async function sendTelegramMessage(
   }
 }
 
+/** Reads the effective LINE Messaging API settings, falling back to env. */
+async function getLineApiSettings(
+  db: D1Database | null | undefined,
+  env: Env,
+): Promise<{ enabled: boolean; token: string | null }> {
+  if (!db) {
+    return { enabled: true, token: env.LINE_CHANNEL_ACCESS_TOKEN ?? null }
+  }
+  try {
+    await ensureSchema(db)
+  } catch {
+    // Fall through to env-based settings.
+  }
+  let enabledRaw: string | null = null
+  let tokenRaw: string | null = null
+  try {
+    enabledRaw = await getSetting(db, 'line_enabled')
+    tokenRaw = await getSetting(db, 'line_channel_access_token')
+  } catch {
+    return { enabled: true, token: env.LINE_CHANNEL_ACCESS_TOKEN ?? null }
+  }
+  const enabled = enabledRaw === null ? true : enabledRaw === 'true'
+  const token =
+    tokenRaw === null
+      ? (env.LINE_CHANNEL_ACCESS_TOKEN ?? null)
+      : tokenRaw.trim() || null
+  return { enabled, token }
+}
+
 /** Sends a LINE push message to a single user. Silently ignores failures. */
 async function sendLinePush(env: Env, to: string, text: string): Promise<void> {
-  const token = env.LINE_CHANNEL_ACCESS_TOKEN
-  if (!token || !to) return
+  const db = env.DB
+  const { enabled, token } = await getLineApiSettings(db, env)
+  if (!enabled || !token || !to) return
   try {
     await fetch('https://api.line.me/v2/bot/message/push', {
       method: 'POST',

@@ -157,6 +157,8 @@ export type TeamReport = {
   /** Standard work start time in HH:MM (Bangkok), e.g. "09:00". */
   workStart: string
   qrMode?: QrMode
+  /** Branch id selected for the QR display page (null = first/office). */
+  qrBranchId?: string | null
   /** Announcements shown under the QR on the display page. */
   qrAnnouncements?: QrAnnouncement[]
   office: { lat: number | null; lon: number | null; radius: number | null }

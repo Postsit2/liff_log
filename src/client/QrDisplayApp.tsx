@@ -10,7 +10,9 @@ import { messageOf } from './lib/format'
  * Needs no LINE login because the link key is the secret.
  */
 export function QrDisplayApp() {
-  const key = new URLSearchParams(window.location.search).get('key') || ''
+  const params = new URLSearchParams(window.location.search)
+  const key = params.get('key') || ''
+  const branchId = params.get('branch')
   const [dataUrl, setDataUrl] = useState<string | null>(null)
   const [expiresAt, setExpiresAt] = useState(0)
   const [announcements, setAnnouncements] = useState<QrAnnouncement[]>([])
@@ -77,7 +79,7 @@ export function QrDisplayApp() {
     let shownToken = ''
     const refresh = async () => {
       try {
-        const next = await fetchQrForDisplay(key)
+        const next = await fetchQrForDisplay(key, branchId)
         if (cancelled) return
         if (next.token !== shownToken) {
           const { default: QRCode } = await import('qrcode')
