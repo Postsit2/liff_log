@@ -2346,16 +2346,32 @@ export function createApp(authenticate: Authenticate = currentUser) {
           .bind(dayKeyOf(Date.now()))
           .first<{ at: number | null }>()
         const tokenData = await currentOrNewQrToken(db, 'qr-link')
+        // Pick the branch shown on the QR display page.
+        const branchRows = await db
+          .prepare('SELECT id, name, lat, lon, radius FROM branches ORDER BY name')
+          .all<{ id: string; name: string; lat: number; lon: number; radius: number }>()
+        const selectedId = await getSetting(db, 'qr_branch_id')
+        let branch = (branchRows.results ?? []).find((b) => b.id === selectedId) ?? (branchRows.results ?? [])[0] ?? null
+        if (!branch) {
+          const lat = await getSetting(db, 'office_lat')
+          const lon = await getSetting(db, 'office_lon')
+          const radius = await getSetting(db, 'office_radius')
+          if (lat && lon && radius) {
+            branch = { id: 'default', name: 'ออฟฟิศ', lat: Number(lat), lon: Number(lon), radius: Number(radius) }
+          }
+        }
         return {
           tokenData,
           announcements,
           lastPunchAt: lastPunch?.at ?? 0,
+          branch,
         }
       })
       return c.json({
         ...result.tokenData,
         announcements: result.announcements,
         lastPunchAt: result.lastPunchAt,
+        branch: result.branch,
       })
     } catch (error) {
       const status = (error as Error & { status?: number })?.status

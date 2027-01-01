@@ -284,6 +284,7 @@ export async function fetchQrForDisplay(
   expiresAt: number
   announcements?: QrAnnouncement[]
   lastPunchAt?: number
+  branch?: { id?: string; name: string; lat: number; lon: number; radius: number } | null
 }> {
   const response = await fetch(`/api/qr?key=${encodeURIComponent(key)}`)
   return readJson<{
@@ -291,6 +292,7 @@ export async function fetchQrForDisplay(
     expiresAt: number
     announcements?: QrAnnouncement[]
     lastPunchAt?: number
+    branch?: { id?: string; name: string; lat: number; lon: number; radius: number } | null
   }>(response)
 }
 

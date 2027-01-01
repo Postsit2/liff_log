@@ -16,7 +16,9 @@ export function QrDisplayApp() {
   const [announcements, setAnnouncements] = useState<QrAnnouncement[]>([])
   const [error, setError] = useState<string | null>(null)
   const [now, setNow] = useState(() => Date.now())
+  const [branch, setBranch] = useState<{ id?: string; name: string; lat: number; lon: number; radius: number } | null>(null)
   const lastPunchRef = useRef(0)
+  const lastFailureSpeakRef = useRef(0)
   const audioRef = useRef<HTMLAudioElement | null>(null)
 
   useEffect(() => {
@@ -27,19 +29,45 @@ export function QrDisplayApp() {
     const audio = new Audio('/success.mp3')
     audio.preload = 'auto'
     audioRef.current = audio
+    const speak = (text: string) => {
+      const synth = window.speechSynthesis
+      if (!synth) return
+      try {
+        synth.cancel()
+        const utter = new SpeechSynthesisUtterance(text)
+        utter.lang = 'th-TH'
+        const voice = synth.getVoices().find((v) => v.lang.toLowerCase().startsWith('th'))
+        if (voice) utter.voice = voice
+        synth.speak(utter)
+      } catch {
+        // ignore speech errors
+      }
+    }
     const unlock = () => {
       const a = audioRef.current
-      if (!a) return
-      a.muted = true
-      a.play()
-        .then(() => {
-          a.pause()
-          a.currentTime = 0
-          a.muted = false
-        })
-        .catch(() => {
-          a.muted = false
-        })
+      if (a) {
+        a.muted = true
+        a.play()
+          .then(() => {
+            a.pause()
+            a.currentTime = 0
+            a.muted = false
+          })
+          .catch(() => {
+            a.muted = false
+          })
+      }
+      const synth = window.speechSynthesis
+      if (synth) {
+        try {
+          synth.resume()
+          const warmup = new SpeechSynthesisUtterance(' ')
+          warmup.volume = 0
+          synth.speak(warmup)
+        } catch {
+          // ignore
+        }
+      }
     }
     window.addEventListener('click', unlock, { once: true })
     window.addEventListener('touchstart', unlock, { once: true })
@@ -60,13 +88,19 @@ export function QrDisplayApp() {
         }
         setExpiresAt(next.expiresAt)
         setAnnouncements(next.announcements ?? [])
+        setBranch(next.branch ?? null)
         const nextPunch = next.lastPunchAt ?? 0
         if (lastPunchRef.current && nextPunch > lastPunchRef.current) {
-          const a = audioRef.current
-          if (a) {
-            a.currentTime = 0
-            a.volume = 1
-            a.play().catch(() => {})
+          const name = next.branch?.name ?? 'สาขา'
+          if (window.speechSynthesis) {
+            speak(`${name} สวัสดีค่ะ`)
+          } else {
+            const a = audioRef.current
+            if (a) {
+              a.currentTime = 0
+              a.volume = 1
+              a.play().catch(() => {})
+            }
           }
         }
         lastPunchRef.current = nextPunch
@@ -76,6 +110,11 @@ export function QrDisplayApp() {
       } catch (caught) {
         if (cancelled) return
         setError(messageOf(caught))
+        const nowTs = Date.now()
+        if (nowTs - lastFailureSpeakRef.current > 10_000) {
+          lastFailureSpeakRef.current = nowTs
+          if (window.speechSynthesis) speak('กรุณาลองใหม่อีกครั้ง')
+        }
         timer = window.setTimeout(refresh, 5_000)
       }
     }
@@ -118,6 +157,14 @@ export function QrDisplayApp() {
                 <Loader2 className="size-7 animate-spin text-slate-300" />
               )}
             </div>
+            {branch && (
+              <div className="mt-4 rounded-2xl border border-slate-100 bg-slate-50 px-4 py-3 text-left">
+                <p className="text-[12.5px] font-extrabold text-slate-800">{branch.name}</p>
+                <p className="mt-0.5 tabular-nums text-[11px] text-slate-500">
+                  {branch.lat.toFixed(5)}, {branch.lon.toFixed(5)} · {branch.radius} ม.
+                </p>
+              </div>
+            )}
             {announcements.length > 0 && (
               <div className="mt-4 space-y-2 text-left">
                 {announcements.map((item) => (
