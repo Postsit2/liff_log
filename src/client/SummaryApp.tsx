@@ -46,10 +46,18 @@ export function SummaryApp() {
   const [canViewTeam, setCanViewTeam] = useState(false)
   const [report, setReport] = useState<TeamReport | null>(null)
   const [loading, setLoading] = useState(false)
-  const [date, setDate] = useState(() => todayKey())
-  const [month, setMonth] = useState(() => todayKey().slice(0, 7))
-  const [view, setView] = useState<'individual' | 'group'>('individual')
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [date, setDate] = useState(() => new URLSearchParams(window.location.search).get('date') || todayKey())
+  const [month, setMonth] = useState(() => {
+    const params = new URLSearchParams(window.location.search)
+    return params.get('month') || (params.get('date') || todayKey()).slice(0, 7)
+  })
+  const [view, setView] = useState<'individual' | 'group'>(() =>
+    new URLSearchParams(window.location.search).get('view') === 'group' ? 'group' : 'individual',
+  )
+  const [selectedId, setSelectedId] = useState<string | null>(
+    () => new URLSearchParams(window.location.search).get('id'),
+  )
+  const [shareMsg, setShareMsg] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -118,6 +126,31 @@ export function SummaryApp() {
     }
   }, [])
 
+  const handleShare = useCallback(async () => {
+    try {
+      const url = new URL(window.location.href)
+      url.searchParams.set('date', date)
+      url.searchParams.set('month', month)
+      url.searchParams.set('view', view)
+      if (selectedId) url.searchParams.set('id', selectedId)
+      const link = url.toString()
+      if (navigator.share) {
+        await navigator.share({ title: 'สรุปรายละเอียดพนักงาน', url: link })
+        setShareMsg('แชร์ลิงก์แล้ว')
+      } else if (navigator.clipboard) {
+        await navigator.clipboard.writeText(link)
+        setShareMsg('คัดลอกลิงก์แล้ว')
+      } else {
+        setShareMsg('คัดลอกไม่สำเร็จ')
+      }
+    } catch (e) {
+      console.error('share failed', e)
+      setShareMsg('คัดลอกไม่สำเร็จ')
+    } finally {
+      window.setTimeout(() => setShareMsg(null), 2000)
+    }
+  }, [date, month, view, selectedId])
+
   const handlePdf = useCallback(() => {
     try {
       if (!report) return
@@ -161,6 +194,12 @@ export function SummaryApp() {
       `}</style>
       <div className="min-h-screen bg-slate-50 p-4">
         <div className="no-print mx-auto mb-4 flex max-w-5xl flex-wrap items-center gap-2">
+          <a
+            href="/"
+            className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-[11.5px] font-bold text-slate-600 flex items-center"
+          >
+            ← หน้าหลัก
+          </a>
           <h1 className="text-[18px] font-extrabold text-slate-800">สรุปรายละเอียดพนักงาน</h1>
           <span className="text-[11px] text-slate-400">v{APP_VERSION}</span>
           <div className="ml-auto flex flex-wrap items-center gap-2">
@@ -202,12 +241,24 @@ export function SummaryApp() {
             >
               ดาวน์โหลด PDF
             </button>
+            <button
+              type="button"
+              onClick={handleShare}
+              className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-[11.5px] font-bold text-slate-600"
+            >
+              แชร์ลิงก์
+            </button>
           </div>
         </div>
 
         {error && (
           <div className="no-print mx-auto mb-3 max-w-5xl rounded-xl bg-rose-50 px-3 py-2 text-[12px] font-semibold text-rose-600">
             {error}
+          </div>
+        )}
+        {shareMsg && (
+          <div className="no-print mx-auto mb-3 max-w-5xl rounded-xl bg-emerald-50 px-3 py-2 text-[12px] font-semibold text-emerald-600">
+            {shareMsg}
           </div>
         )}
         {loading && (
@@ -268,7 +319,7 @@ function TimeCard({ member, report }: { member: TeamMember; report: TeamReport }
         </p>
       </div>
       <div className="mt-3 overflow-x-auto">
-        <table className="w-full text-[11px]">
+        <table className="min-w-[360px] w-full whitespace-nowrap text-[11px]">
           <thead>
             <tr className="border-b border-slate-100 text-slate-500">
               <th className="py-1 text-left font-bold">วัน</th>
