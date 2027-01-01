@@ -907,10 +907,10 @@ export function App() {
                 type="button"
                 onClick={() => setCompactMode((value) => !value)}
                 className="shrink-0 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[10.5px] font-bold text-slate-600 transition hover:bg-slate-50"
-                title="ปรับแต่งการแสดงผล"
+                title="แสดง/ซ่อนส่วนเสริม"
               >
                 <Settings className="mr-1 inline size-3.5" />
-                ปรับแต่ง
+                แสดง/ซ่อน
               </button>
               <p className="shrink-0 text-right text-[10.5px] font-semibold text-slate-400">
                 ลงเวลา
