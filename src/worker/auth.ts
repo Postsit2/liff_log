@@ -17,6 +17,8 @@ export type Env = {
   LINE_CHANNEL_ACCESS_TOKEN?: string
   /** Optional key for encrypting Telegram bot tokens at rest. Falls back to LINE_CHANNEL_ACCESS_TOKEN. */
   TELEGRAM_ENCRYPTION_KEY?: string
+  /** Optional key for encrypting LINE channel access tokens at rest. Falls back to TELEGRAM_ENCRYPTION_KEY or LINE_CHANNEL_ACCESS_TOKEN. */
+  LINE_ENCRYPTION_KEY?: string
 }
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]'])

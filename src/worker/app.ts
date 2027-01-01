@@ -2885,7 +2885,8 @@ export function createApp(authenticate: Authenticate = currentUser) {
     const db = c.get('db')
     await setSetting(db, 'line_enabled', String(record.enabled))
     if (typeof record.token === 'string' && record.token.trim()) {
-      await setSetting(db, 'line_channel_access_token', record.token.trim())
+      const encrypted = await encryptLineToken(c.env, record.token.trim())
+      await setSetting(db, 'line_channel_access_token', encrypted)
     }
     return c.json({ ok: true })
   })
@@ -3284,7 +3285,8 @@ export function createApp(authenticate: Authenticate = currentUser) {
         if (!rest) {
           reply = 'ใช้: /lineset <token> หรือ /line set <token>'
         } else {
-          await setSetting(db, 'line_channel_access_token', rest)
+          const encrypted = await encryptLineToken(c.env, rest)
+          await setSetting(db, 'line_channel_access_token', encrypted)
           await setSetting(db, 'line_enabled', 'true')
           reply = 'บันทึก LINE API token แล้ว และเปิดใช้งาน'
         }
@@ -3293,10 +3295,8 @@ export function createApp(authenticate: Authenticate = currentUser) {
         await setSetting(db, 'line_enabled', 'false')
         reply = 'ลบ LINE API token และปิดใช้งานแล้ว'
       } else if (action === 'status') {
-        const enabledRaw = await getSetting(db, 'line_enabled')
-        const tokenRaw = await getSetting(db, 'line_channel_access_token')
-        const enabled = enabledRaw === null ? true : enabledRaw === 'true'
-        const hasToken = Boolean((tokenRaw && tokenRaw.trim()) || c.env.LINE_CHANNEL_ACCESS_TOKEN)
+        const { enabled, token } = await getLineApiSettings(db, c.env)
+        const hasToken = Boolean(token)
         reply = `LINE API: ${enabled ? 'เปิด' : 'ปิด'}\nToken: ${hasToken ? 'มี' : 'ไม่มี'}`
       } else {
         reply = 'ใช้: /line on | /line off | /line set <token> | /line status'
@@ -3496,6 +3496,63 @@ async function decryptTelegramToken(env: Env, value: string | null): Promise<str
   }
 }
 
+function lineSecret(env: Env): string | null {
+  return env.LINE_ENCRYPTION_KEY || env.TELEGRAM_ENCRYPTION_KEY || env.LINE_CHANNEL_ACCESS_TOKEN || null
+}
+
+async function lineCryptoKey(env: Env): Promise<CryptoKey | null> {
+  const secret = lineSecret(env)
+  if (!secret) return null
+  const material = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    'PBKDF2',
+    false,
+    ['deriveKey'],
+  )
+  return crypto.subtle.deriveKey(
+    {
+      name: 'PBKDF2',
+      salt: new TextEncoder().encode('line-channel-access-token'),
+      iterations: 100_000,
+      hash: 'SHA-256',
+    },
+    material,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt'],
+  )
+}
+
+async function encryptLineToken(env: Env, token: string): Promise<string> {
+  const key = await lineCryptoKey(env)
+  if (!key) return token
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  const encrypted = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv },
+    key,
+    new TextEncoder().encode(token),
+  )
+  return `enc:v1:${bytesToBase64(iv)}:${bytesToBase64(new Uint8Array(encrypted))}`
+}
+
+async function decryptLineToken(env: Env, value: string | null): Promise<string | null> {
+  if (!value) return null
+  if (!value.startsWith('enc:v1:')) return value
+  const key = await lineCryptoKey(env)
+  if (!key) return null
+  const parts = value.split(':')
+  if (parts.length !== 4) return null
+  try {
+    const iv = base64ToBytes(parts[2])
+    const encrypted = base64ToBytes(parts[3])
+    const decrypted = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, encrypted)
+    return new TextDecoder().decode(decrypted)
+  } catch {
+    return null
+  }
+}
+
 async function sendTelegramMessage(
   botToken: string,
   chatId: string | number,
@@ -3537,7 +3594,7 @@ async function getLineApiSettings(
   const token =
     tokenRaw === null
       ? (env.LINE_CHANNEL_ACCESS_TOKEN ?? null)
-      : tokenRaw.trim() || null
+      : ((await decryptLineToken(env, tokenRaw))?.trim() || null)
   return { enabled, token }
 }
 
