@@ -433,6 +433,22 @@ export function App() {
     localStorage.setItem('freebuff-info-accepted', '1')
     setInfoOpen(false)
   }
+  const [buildStatus, setBuildStatus] = useState<string | null>(null)
+  const checkBuild = async () => {
+    setBuildStatus('กำลังตรวจสอบ…')
+    try {
+      const response = await fetch('/api/health', { cache: 'no-store' })
+      const data = (await response.json().catch(() => null)) as { version?: string } | null
+      if (data?.version && data.version !== APP_VERSION) {
+        setBuildStatus('เวอร์ชันไม่ตรง กำลังโหลดใหม่…')
+        window.location.reload()
+        return
+      }
+      setBuildStatus('เป็นเวอร์ชันล่าสุดแล้ว')
+    } catch {
+      setBuildStatus('ตรวจสอบไม่ได้')
+    }
+  }
   const refreshQueuedCount = useCallback(() => {
     const raw = localStorage.getItem('offlinePunchQueue')
     setQueuedCount(parseQueue(raw).length)
@@ -1484,13 +1500,25 @@ export function App() {
             <p className="pb-2 text-center text-[10.5px] font-medium leading-relaxed text-slate-400">
               เวลาทั้งหมดคิดตามเขตเวลา Asia/Bangkok · บันทึกในระบบขององค์กร
               <span className="mt-0.5 block text-slate-300">เวอร์ชัน {APP_VERSION}</span>
-              <button
-                type="button"
-                onClick={() => setInfoOpen(true)}
-                className="mt-1 block text-[10px] font-semibold text-slate-400 underline underline-offset-2 hover:text-slate-600"
-              >
-                การเก็บข้อมูลและการพัฒนาร่วมกับ Freebuff
-              </button>
+              <div className="mt-1 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setInfoOpen(true)}
+                  className="text-[10px] font-semibold text-slate-400 underline underline-offset-2 hover:text-slate-600"
+                >
+                  การเก็บข้อมูลและการพัฒนาร่วมกับ Freebuff
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void checkBuild()}
+                  className="text-[10px] font-semibold text-slate-400 underline underline-offset-2 hover:text-slate-600"
+                >
+                  เช็คบิวด์
+                </button>
+              </div>
+              {buildStatus && (
+                <span className="mt-1 block text-[10px] font-semibold text-slate-400">{buildStatus}</span>
+              )}
             </p>
           </div>
         )}
