@@ -741,3 +741,41 @@ export async function acknowledgeAnomaly(token: string | null, id: string): Prom
   await readJson<{ ok: boolean }>(response)
 }
 
+export async function acknowledgeAnomalies(token: string | null, ids: string[]): Promise<void> {
+  if (ids.length === 0) return
+  const response = await fetch(
+    '/api/team/anomalies/ack',
+    request(token, { method: 'POST', body: JSON.stringify({ ids }) }),
+  )
+  await readJson<{ ok: boolean }>(response)
+}
+
+export async function createCorrectionFromAnomaly(
+  token: string | null,
+  input: {
+    anomalyId?: string | null
+    memberId: string
+    kind: 'in' | 'out'
+    at: number
+    reason: string
+    note?: string | null
+  },
+): Promise<{ id: string }> {
+  const response = await fetch(
+    '/api/team/anomalies/correct',
+    request(token, {
+      method: 'POST',
+      body: JSON.stringify({
+        anomalyId: input.anomalyId ?? null,
+        memberId: input.memberId,
+        kind: input.kind,
+        at: input.at,
+        reason: input.reason,
+        note: input.note ?? null,
+      }),
+    }),
+  )
+  const body = await readJson<{ ok: boolean; id: string }>(response)
+  return { id: body.id }
+}
+

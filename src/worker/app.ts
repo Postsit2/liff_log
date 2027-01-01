@@ -1638,23 +1638,81 @@ export function createApp(authenticate: Authenticate = currentUser) {
     if (denied) return denied
     const db = c.get('db')
     const user = c.get('user')
-    const body = (await c.req.json().catch(() => null)) as { id?: unknown } | null
-    const id = typeof body?.id === 'string' ? body.id : null
-    if (!id) return c.json({ error: 'ไม่พบรายการ' }, 400)
+    const body = (await c.req.json().catch(() => null)) as { id?: unknown; ids?: unknown } | null
     const anomalyActions = ['duplicate_punch', 'suspicious_travel', 'shared_device']
-    const row = await db
+    const ids = Array.isArray(body?.ids)
+      ? body.ids.filter((value): value is string => typeof value === 'string')
+      : typeof body?.id === 'string'
+        ? [body.id]
+        : []
+    if (ids.length === 0) return c.json({ error: 'ไม่พบรายการ' }, 400)
+    let acknowledged = 0
+    for (const id of ids) {
+      const row = await db
+        .prepare(
+          `SELECT id FROM audit_log WHERE id = ? AND action IN (${anomalyActions.map(() => '?').join(',')})`,
+        )
+        .bind(id, ...anomalyActions)
+        .first<{ id: string }>()
+      if (!row) continue
+      const existing = await db
+        .prepare("SELECT id FROM audit_log WHERE action = 'anomaly_acknowledged' AND detail = ?")
+        .bind(id)
+        .first<{ id: string }>()
+      if (!existing) {
+        await insertAudit(db, user.id, 'anomaly_acknowledged', id)
+        acknowledged += 1
+      }
+    }
+    return c.json({ ok: true, acknowledged })
+  })
+
+  app.post('/api/team/anomalies/correct', async (c) => {
+    const denied = await guard(c, authenticate, 'admin')
+    if (denied) return denied
+    const db = c.get('db')
+    const user = c.get('user')
+    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null
+    if (!body || typeof body !== 'object' || Array.isArray(body))
+      return c.json({ error: 'ข้อมูลไม่ถูกต้อง' }, 400)
+    const anomalyId = typeof body.anomalyId === 'string' ? body.anomalyId : null
+    const memberId = typeof body.memberId === 'string' ? body.memberId : null
+    const kind = body.kind === 'in' || body.kind === 'out' ? body.kind : null
+    const at = typeof body.at === 'number' && Number.isFinite(body.at) ? body.at : null
+    const reason = typeof body.reason === 'string' ? body.reason.trim() : ''
+    const note = typeof body.note === 'string' ? body.note.trim().slice(0, 200) : null
+    if (!memberId || !kind || !at || !reason)
+      return c.json({ error: 'ข้อมูลไม่ถูกต้อง' }, 400)
+    if (reason.length > 200) return c.json({ error: 'เหตุผลยาวเกิน 200 ตัวอักษร' }, 400)
+    const day = dayKeyOf(at)
+    if (await monthIsLocked(db, day.slice(0, 7)))
+      return c.json({ error: 'เดือนนี้ถูกล็อกแล้ว ไม่สามารถส่งคำขอแก้เวลาได้' }, 423)
+    if (anomalyId) {
+      const anomalyActions = ['duplicate_punch', 'suspicious_travel', 'shared_device']
+      const row = await db
+        .prepare(
+          `SELECT id FROM audit_log WHERE id = ? AND action IN (${anomalyActions.map(() => '?').join(',')})`,
+        )
+        .bind(anomalyId, ...anomalyActions)
+        .first<{ id: string }>()
+      if (!row) return c.json({ error: 'ไม่พบความผิดปกติ' }, 404)
+    }
+    const id = crypto.randomUUID()
+    await db
       .prepare(
-        `SELECT id FROM audit_log WHERE id = ? AND action IN (${anomalyActions.map(() => '?').join(',')})`,
+        `INSERT INTO correction_requests
+         (id, owner_sub, record_id, day, kind, at, note, reason, status, created_at)
+         VALUES (?, ?, NULL, ?, ?, ?, ?, ?, 'pending', ?)`,
       )
-      .bind(id, ...anomalyActions)
-      .first<{ id: string }>()
-    if (!row) return c.json({ error: 'ไม่พบความผิดปกติ' }, 404)
-    const existing = await db
-      .prepare("SELECT id FROM audit_log WHERE action = 'anomaly_acknowledged' AND detail = ?")
-      .bind(id)
-      .first<{ id: string }>()
-    if (!existing) await insertAudit(db, user.id, 'anomaly_acknowledged', id)
-    return c.json({ ok: true })
+      .bind(id, memberId, day, kind, at, note, reason, Date.now())
+      .run()
+    await insertAudit(
+      db,
+      user.id,
+      'correction_requested',
+      `${memberId} ${day} ${kind}@${at} (anomaly ${anomalyId ?? '-'})`.slice(0, 500),
+    )
+    return c.json({ ok: true, id })
   })
 
   app.get('/api/team/new-count', async (c) => {

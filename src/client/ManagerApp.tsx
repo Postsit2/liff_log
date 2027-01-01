@@ -72,6 +72,8 @@ import {
   restoreR2Backup,
   getAnomalies,
   acknowledgeAnomaly,
+  acknowledgeAnomalies,
+  createCorrectionFromAnomaly,
   type PersistedAnomaly,
   type TelegramSettings,
   type LineSettings,
@@ -1214,6 +1216,11 @@ export function ManagerApp() {
   const [loadingAnomalies, setLoadingAnomalies] = useState(false)
   const [anomalyMemberFilter, setAnomalyMemberFilter] = useState('')
   const [anomalyMessage, setAnomalyMessage] = useState<string | null>(null)
+  const [correctingAnomalyId, setCorrectingAnomalyId] = useState<string | null>(null)
+  const [correctKind, setCorrectKind] = useState<'in' | 'out'>('in')
+  const [correctAt, setCorrectAt] = useState('')
+  const [correctReason, setCorrectReason] = useState('')
+  const [savingCorrection, setSavingCorrection] = useState(false)
   const [telegramMessage, setTelegramMessage] = useState<string | null>(null)
   const [webhookMessage, setWebhookMessage] = useState<string | null>(null)
   const [connectingWebhook, setConnectingWebhook] = useState(false)
@@ -1381,6 +1388,62 @@ export function ManagerApp() {
     },
     [token],
   )
+
+  const acknowledgeAllAnomalies = useCallback(async () => {
+    if (!token) return
+    const ids = anomalyRows.filter((row) => !row.acknowledged).map((row) => row.id)
+    if (ids.length === 0) return
+    setBusyId('all')
+    setAnomalyMessage(null)
+    try {
+      await acknowledgeAnomalies(token, ids)
+      setAnomalyRows((rows) =>
+        rows.map((row) => (ids.includes(row.id) ? { ...row, acknowledged: true } : row)),
+      )
+    } catch (caught) {
+      setAnomalyMessage(messageOf(caught))
+    } finally {
+      setBusyId(null)
+    }
+  }, [token, anomalyRows])
+
+  const startCorrection = useCallback((item: PersistedAnomaly) => {
+    setCorrectingAnomalyId(item.id)
+    setCorrectKind('in')
+    setCorrectAt(inputDateTime(item.at))
+    setCorrectReason(item.type)
+  }, [])
+
+  const submitCorrection = useCallback(async (item: PersistedAnomaly) => {
+    if (!token) return
+    const at = parseInputDateTime(correctAt)
+    if (!at) {
+      setAnomalyMessage('เวลาไม่ถูกต้อง')
+      return
+    }
+    if (!correctReason.trim()) {
+      setAnomalyMessage('กรุณาระบุเหตุผล')
+      return
+    }
+    setSavingCorrection(true)
+    setAnomalyMessage(null)
+    try {
+      await createCorrectionFromAnomaly(token, {
+        anomalyId: item.id,
+        memberId: item.memberId,
+        kind: correctKind,
+        at,
+        reason: correctReason.trim(),
+      })
+      setCorrections(await getCorrectionRequests(token))
+      setCorrectingAnomalyId(null)
+      setAnomalyMessage('สร้างคำขอแก้เวลาแล้ว')
+    } catch (caught) {
+      setAnomalyMessage(messageOf(caught))
+    } finally {
+      setSavingCorrection(false)
+    }
+  }, [token, correctAt, correctKind, correctReason])
 
   const changeDate = useCallback((next: string) => {
     if (!next) return
@@ -2620,14 +2683,24 @@ export function ManagerApp() {
             <section className="mt-3 rounded-[26px] border border-white bg-white/90 p-4 shadow-[0_20px_50px_-44px_rgba(15,23,42,0.4)]">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-[13px] font-extrabold text-slate-800">ความผิดปกติที่บันทึก</h2>
-                <button
-                  type="button"
-                  onClick={() => void loadAnomalies()}
-                  disabled={loadingAnomalies}
-                  className="inline-flex h-9 items-center justify-center rounded-xl border border-slate-200 bg-white px-3 text-[11.5px] font-bold text-slate-600 transition hover:bg-slate-50 disabled:opacity-60"
-                >
-                  {loadingAnomalies ? 'กำลังโหลด…' : 'โหลดรายการ'}
-                </button>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void loadAnomalies()}
+                    disabled={loadingAnomalies}
+                    className="inline-flex h-9 items-center justify-center rounded-xl border border-slate-200 bg-white px-3 text-[11.5px] font-bold text-slate-600 transition hover:bg-slate-50 disabled:opacity-60"
+                  >
+                    {loadingAnomalies ? 'กำลังโหลด…' : 'โหลดรายการ'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void acknowledgeAllAnomalies()}
+                    disabled={busyId === 'all' || anomalyRows.every((row) => row.acknowledged)}
+                    className="inline-flex h-9 items-center justify-center rounded-xl border border-slate-200 bg-white px-3 text-[11.5px] font-bold text-slate-600 transition hover:bg-slate-50 disabled:opacity-60"
+                  >
+                    {busyId === 'all' ? 'กำลัง...' : 'รับทั้งหมด'}
+                  </button>
+                </div>
               </div>
               <div className="mt-3 flex flex-wrap items-center gap-2">
                 <select
@@ -2671,17 +2744,69 @@ export function ManagerApp() {
                             {item.detail ? ` · ${item.detail}` : ''}
                           </p>
                         </div>
-                        {item.acknowledged ? (
-                          <span className="text-[11px] font-bold text-emerald-600">รับทราบแล้ว</span>
-                        ) : (
+                        <div className="flex gap-2">
                           <button
                             type="button"
-                            onClick={() => void acknowledgeAnomalyItem(item.id)}
-                            disabled={busyId === item.id}
-                            className="inline-flex h-8 items-center justify-center rounded-xl border border-slate-200 bg-white px-3 text-[11px] font-bold text-slate-600 transition hover:bg-slate-50 disabled:opacity-60"
+                            onClick={() => startCorrection(item)}
+                            className="inline-flex h-8 items-center justify-center rounded-xl border border-slate-200 bg-white px-3 text-[11px] font-bold text-slate-600 transition hover:bg-slate-50"
                           >
-                            {busyId === item.id ? 'กำลัง...' : 'รับทราบ'}
+                            สร้างคำขอแก้เวลา
                           </button>
+                          {item.acknowledged ? (
+                            <span className="text-[11px] font-bold text-emerald-600">รับทราบแล้ว</span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => void acknowledgeAnomalyItem(item.id)}
+                              disabled={busyId === item.id}
+                              className="inline-flex h-8 items-center justify-center rounded-xl border border-slate-200 bg-white px-3 text-[11px] font-bold text-slate-600 transition hover:bg-slate-50 disabled:opacity-60"
+                            >
+                              {busyId === item.id ? 'กำลัง...' : 'รับทราบ'}
+                            </button>
+                          )}
+                        </div>
+                        {correctingAnomalyId === item.id && (
+                          <div className="mt-2 w-full space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+                            <div className="flex gap-2">
+                              <select
+                                value={correctKind}
+                                onChange={(event) => setCorrectKind(event.target.value as 'in' | 'out')}
+                                className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-[11.5px] font-semibold text-slate-600"
+                              >
+                                <option value="in">เข้างาน</option>
+                                <option value="out">ออกงาน</option>
+                              </select>
+                              <input
+                                type="datetime-local"
+                                value={correctAt}
+                                onChange={(event) => setCorrectAt(event.target.value)}
+                                className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-[11.5px] font-semibold text-slate-600"
+                              />
+                            </div>
+                            <input
+                              value={correctReason}
+                              onChange={(event) => setCorrectReason(event.target.value)}
+                              placeholder="เหตุผล"
+                              className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 text-[11.5px] font-semibold text-slate-600"
+                            />
+                            <div className="flex gap-2">
+                              <button
+                                type="button"
+                                onClick={() => void submitCorrection(item)}
+                                disabled={savingCorrection}
+                                className="inline-flex h-8 items-center justify-center rounded-xl bg-slate-800 px-3 text-[11px] font-bold text-white disabled:opacity-60"
+                              >
+                                {savingCorrection ? 'กำลัง...' : 'บันทึก'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setCorrectingAnomalyId(null)}
+                                className="inline-flex h-8 items-center justify-center rounded-xl border border-slate-200 bg-white px-3 text-[11px] font-bold text-slate-600"
+                              >
+                                ยกเลิก
+                              </button>
+                            </div>
+                          </div>
                         )}
                       </li>
                     )

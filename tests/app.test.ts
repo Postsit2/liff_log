@@ -1218,3 +1218,82 @@ test('R2 backup list and restore work', async () => {
     .first<{ name: string }>()
   expect(employee?.name).toBe('Backup User')
 })
+
+test('anomaly list and acknowledge work for managers', async () => {
+  const bossEnv = { ...env, MANAGER_LINE_IDS: 'boss, alice' }
+  const asBoss = (path: string, method = 'GET', body?: unknown) =>
+    app.request(
+      `https://app.example.test${path}`,
+      {
+        method,
+        headers: { 'test-user': 'boss', 'Content-Type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      },
+      bossEnv,
+    )
+  const day = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10)
+
+  await call('/api/attendance', 'alice', 'POST', { kind: 'out' })
+  await call('/api/attendance', 'alice', 'POST', { kind: 'in', noCamera: true })
+  await call('/api/attendance', 'alice', 'POST', { kind: 'in', noCamera: true })
+
+  const list = await asBoss(`/api/team/anomalies?date=${day}`)
+  expect(list.status).toBe(200)
+  const anomaliesBody = (await list.json()) as { anomalies: { id: string; memberId: string; type: string; acknowledged: boolean }[] }
+  const anomalies = anomaliesBody.anomalies
+  const duplicate = anomalies.find((item) => item.memberId === 'alice' && item.type === 'duplicate_punch')
+  expect(duplicate).toBeDefined()
+  expect(duplicate!.acknowledged).toBe(false)
+
+  const filtered = await asBoss(`/api/team/anomalies?date=${day}&memberId=alice`)
+  expect(filtered.status).toBe(200)
+  const filteredBody = (await filtered.json()) as { anomalies: { memberId: string }[] }
+  expect(filteredBody.anomalies.every((item) => item.memberId === 'alice')).toBe(true)
+
+  const ack = await asBoss('/api/team/anomalies/ack', 'POST', { id: duplicate!.id })
+  expect(ack.status).toBe(200)
+
+  const after = await asBoss(`/api/team/anomalies?date=${day}&memberId=alice`)
+  const afterBody = (await after.json()) as { anomalies: { id: string; acknowledged: boolean }[] }
+  const acked = afterBody.anomalies.find(
+    (item) => item.id === duplicate!.id,
+  )
+  expect(acked?.acknowledged).toBe(true)
+})
+
+test('anomaly can create a correction request', async () => {
+  const bossEnv = { ...env, MANAGER_LINE_IDS: 'boss, alice' }
+  const asBoss = (path: string, method = 'GET', body?: unknown) =>
+    app.request(
+      `https://app.example.test${path}`,
+      {
+        method,
+        headers: { 'test-user': 'boss', 'Content-Type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      },
+      bossEnv,
+    )
+  const day = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10)
+
+  const list = await asBoss(`/api/team/anomalies?date=${day}&memberId=alice`)
+  const anomaliesBody2 = (await list.json()) as { anomalies: { id: string; memberId: string }[] }
+  const anomalies = anomaliesBody2.anomalies
+  expect(anomalies.length).toBeGreaterThan(0)
+  const anomaly = anomalies[0]!
+
+  const created = await asBoss('/api/team/anomalies/correct', 'POST', {
+    anomalyId: anomaly.id,
+    memberId: anomaly.memberId,
+    kind: 'out',
+    at: Date.now(),
+    reason: 'anomaly correction',
+  })
+  expect(created.status).toBe(200)
+  const body = (await created.json()) as { ok: boolean; id: string }
+  expect(body.ok).toBe(true)
+
+  const requests = await asBoss('/api/team/correction-requests')
+  expect(requests.status).toBe(200)
+  const rowsBody = (await requests.json()) as { requests: { id: string }[] }
+  expect(rowsBody.requests.some((row) => row.id === body.id)).toBe(true)
+})
