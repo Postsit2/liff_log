@@ -2391,6 +2391,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
           announcements,
           lastPunchAt: lastPunch?.at ?? 0,
           branch,
+          branches: branchRows.results ?? [],
         }
       })
       return c.json({
@@ -2398,6 +2399,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
         announcements: result.announcements,
         lastPunchAt: result.lastPunchAt,
         branch: result.branch,
+        branches: result.branches,
       })
     } catch (error) {
       const status = (error as Error & { status?: number })?.status

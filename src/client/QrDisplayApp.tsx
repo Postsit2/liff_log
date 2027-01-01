@@ -19,9 +19,19 @@ export function QrDisplayApp() {
   const [error, setError] = useState<string | null>(null)
   const [now, setNow] = useState(() => Date.now())
   const [branch, setBranch] = useState<{ id?: string; name: string; lat: number; lon: number; radius: number } | null>(null)
+  const [branches, setBranches] = useState<{ id: string; name: string; lat: number; lon: number; radius: number }[]>([])
+  const [selectedBranchId, setSelectedBranchId] = useState<string>('')
+  const [gpsStatus, setGpsStatus] = useState<'idle' | 'checking' | 'ok' | 'fail'>('idle')
+  const [gpsDistance, setGpsDistance] = useState<number | null>(null)
   const lastPunchRef = useRef(0)
   const lastFailureSpeakRef = useRef(0)
   const audioRef = useRef<HTMLAudioElement | null>(null)
+
+  useEffect(() => {
+    if (!branches.length || !selectedBranchId) return
+    const selected = branches.find((item) => item.id === selectedBranchId)
+    if (selected) setBranch(selected)
+  }, [selectedBranchId, branches])
 
   useEffect(() => {
     if (!key) {
@@ -90,6 +100,8 @@ export function QrDisplayApp() {
         }
         setExpiresAt(next.expiresAt)
         setAnnouncements(next.announcements ?? [])
+        setBranches(next.branches ?? [])
+        if (!selectedBranchId) setSelectedBranchId(next.branch?.id ?? (next.branches?.[0]?.id ?? ''))
         setBranch(next.branch ?? null)
         const nextPunch = next.lastPunchAt ?? 0
         if (lastPunchRef.current && nextPunch > lastPunchRef.current) {
@@ -133,6 +145,44 @@ export function QrDisplayApp() {
 
   const remaining = Math.max(0, Math.ceil((expiresAt - now) / 1000))
 
+  const haversine = (lat1: number, lon1: number, lat2: number, lon2: number) => {
+    const R = 6371000
+    const toRad = (v: number) => (v * Math.PI) / 180
+    const dLat = toRad(lat2 - lat1)
+    const dLon = toRad(lon2 - lon1)
+    const a =
+      Math.sin(dLat / 2) ** 2 +
+      Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2
+    return 2 * R * Math.asin(Math.sqrt(a))
+  }
+
+  const checkLocation = () => {
+    if (!branch) return
+    setGpsStatus('checking')
+    setGpsDistance(null)
+    if (!navigator.geolocation) {
+      setGpsStatus('fail')
+      return
+    }
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        const distance = haversine(
+          position.coords.latitude,
+          position.coords.longitude,
+          branch.lat,
+          branch.lon,
+        )
+        setGpsDistance(distance)
+        setGpsStatus(distance <= branch.radius ? 'ok' : 'fail')
+      },
+      () => {
+        setGpsStatus('fail')
+        setGpsDistance(null)
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 },
+    )
+  }
+
   return (
     <div className="flex min-h-screen items-center justify-center bg-[#F5FAF7] p-4 text-slate-800">
       <section className="w-full max-w-md rounded-[30px] border border-white bg-white/90 p-6 text-center shadow-[0_30px_70px_-50px_rgba(15,23,42,0.45)]">
@@ -161,10 +211,54 @@ export function QrDisplayApp() {
             </div>
             {branch && (
               <div className="mt-4 rounded-2xl border border-slate-100 bg-slate-50 px-4 py-3 text-left">
+                {branches.length > 1 && (
+                  <label className="mb-2 block">
+                    <span className="text-[11px] font-bold text-slate-500">เลือกสาขา</span>
+                    <select
+                      value={selectedBranchId}
+                      onChange={(event) => {
+                        setSelectedBranchId(event.target.value)
+                        setGpsStatus('idle')
+                        setGpsDistance(null)
+                      }}
+                      className="mt-1 h-9 w-full rounded-xl border border-slate-200 bg-white px-3 text-[12px] font-semibold text-slate-700"
+                    >
+                      {branches.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
                 <p className="text-[12.5px] font-extrabold text-slate-800">{branch.name}</p>
                 <p className="mt-0.5 tabular-nums text-[11px] text-slate-500">
                   {branch.lat.toFixed(5)}, {branch.lon.toFixed(5)} · {branch.radius} ม.
                 </p>
+                <div className="mt-3 flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={checkLocation}
+                    disabled={gpsStatus === 'checking'}
+                    className="h-9 rounded-xl bg-[#06C755] px-3 text-[11.5px] font-bold text-white transition hover:bg-[#05b34c] disabled:opacity-60"
+                  >
+                    {gpsStatus === 'checking' ? 'กำลังตรวจสอบ…' : 'ตรวจสอบตำแหน่ง'}
+                  </button>
+                  {gpsStatus === 'ok' && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-[11px] font-bold text-emerald-700">
+                      <span className="size-2 rounded-full bg-emerald-500" />
+                      ตำแหน่งถูกต้อง
+                      {gpsDistance !== null && ` (${Math.round(gpsDistance)} ม.)`}
+                    </span>
+                  )}
+                  {gpsStatus === 'fail' && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2.5 py-1 text-[11px] font-bold text-rose-700">
+                      <span className="size-2 rounded-full bg-rose-500" />
+                      ตำแหน่งไม่ตรง
+                      {gpsDistance !== null && ` (${Math.round(gpsDistance)} ม.)`}
+                    </span>
+                  )}
+                </div>
               </div>
             )}
             {announcements.length > 0 && (

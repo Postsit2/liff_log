@@ -288,6 +288,7 @@ export async function fetchQrForDisplay(
   announcements?: QrAnnouncement[]
   lastPunchAt?: number
   branch?: { id?: string; name: string; lat: number; lon: number; radius: number } | null
+  branches?: { id: string; name: string; lat: number; lon: number; radius: number }[]
 }> {
   const query = new URLSearchParams({ key })
   if (branchId) query.set('branch', branchId)
@@ -298,6 +299,7 @@ export async function fetchQrForDisplay(
     announcements?: QrAnnouncement[]
     lastPunchAt?: number
     branch?: { id?: string; name: string; lat: number; lon: number; radius: number } | null
+    branches?: { id: string; name: string; lat: number; lon: number; radius: number }[]
   }>(response)
 }
 
