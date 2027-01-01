@@ -68,8 +68,11 @@ import {
   getLineSettings,
   saveLineSettings,
   testLineSettings,
+  listR2Backups,
+  restoreR2Backup,
   type TelegramSettings,
   type LineSettings,
+  type R2Backup,
 } from './lib/api'
 import {
   clockTime,
@@ -1188,6 +1191,10 @@ export function ManagerApp() {
   const [lineHasToken, setLineHasToken] = useState(false)
   const [savingLine, setSavingLine] = useState(false)
   const [lineMessage, setLineMessage] = useState<string | null>(null)
+  const [r2Backups, setR2Backups] = useState<R2Backup[]>([])
+  const [loadingR2Backups, setLoadingR2Backups] = useState(false)
+  const [restoringR2Key, setRestoringR2Key] = useState<string | null>(null)
+  const [backupMessage, setBackupMessage] = useState<string | null>(null)
   const [telegramMessage, setTelegramMessage] = useState<string | null>(null)
   const [webhookMessage, setWebhookMessage] = useState<string | null>(null)
   const [connectingWebhook, setConnectingWebhook] = useState(false)
@@ -1706,6 +1713,37 @@ export function ManagerApp() {
       0,
     )
   }, [report, now])
+
+  const loadR2Backups = async () => {
+    if (!token) return
+    setLoadingR2Backups(true)
+    setBackupMessage(null)
+    try {
+      setR2Backups(await listR2Backups(token))
+    } catch (caught) {
+      setBackupMessage(messageOf(caught))
+    } finally {
+      setLoadingR2Backups(false)
+    }
+  }
+
+  const restoreR2 = async (key: string) => {
+    if (!token) return
+    if (!window.confirm('กู้คืนข้อมูลจากไฟล์สำรองนี้?')) return
+    setRestoringR2Key(key)
+    setBackupMessage(null)
+    try {
+      const restored = await restoreR2Backup(token, key)
+      setBackupMessage(
+        `กู้คืนแล้ว: attendance ${restored.attendance}, employees ${restored.employees}, branches ${restored.branches}, settings ${restored.settings}`,
+      )
+      await load()
+    } catch (caught) {
+      setBackupMessage(messageOf(caught))
+    } finally {
+      setRestoringR2Key(null)
+    }
+  }
 
   const isDashboard = window.location.pathname.endsWith('/dashboard')
 
@@ -2522,6 +2560,50 @@ export function ManagerApp() {
             />
 
             <AnomalySection report={report} />
+
+            <section className="mt-3 rounded-[26px] border border-white bg-white/90 p-4 shadow-[0_20px_50px_-44px_rgba(15,23,42,0.4)]">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-[13px] font-extrabold text-slate-800">สำรองข้อมูล (R2)</h2>
+                <button
+                  type="button"
+                  onClick={() => void loadR2Backups()}
+                  disabled={loadingR2Backups}
+                  className="inline-flex h-9 items-center justify-center rounded-xl border border-slate-200 bg-white px-3 text-[11.5px] font-bold text-slate-600 transition hover:bg-slate-50 disabled:opacity-60"
+                >
+                  {loadingR2Backups ? 'กำลังโหลด…' : 'โหลดรายการ'}
+                </button>
+              </div>
+              {backupMessage && (
+                <p className="mt-2 text-[11.5px] font-semibold text-slate-600">{backupMessage}</p>
+              )}
+              {r2Backups.length === 0 ? (
+                <p className="mt-2 text-[11px] text-slate-500">ยังไม่มีไฟล์สำรองใน R2</p>
+              ) : (
+                <ul className="mt-2 space-y-2">
+                  {r2Backups.map((item) => (
+                    <li
+                      key={item.key}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50 px-3 py-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-[11.5px] font-bold text-slate-700">{item.key}</p>
+                        <p className="text-[10.5px] text-slate-500">
+                          {new Date(item.uploaded).toLocaleString('th-TH')} · {item.size} bytes
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void restoreR2(item.key)}
+                        disabled={restoringR2Key === item.key}
+                        className="inline-flex h-8 items-center justify-center rounded-lg bg-amber-500 px-3 text-[11px] font-bold text-white transition hover:bg-amber-600 disabled:opacity-60"
+                      >
+                        {restoringR2Key === item.key ? 'กำลังกู้คืน…' : 'กู้คืน'}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
 
 
             <p className="mt-3 text-center text-[10.5px] font-medium leading-relaxed text-slate-400">

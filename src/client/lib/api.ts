@@ -694,3 +694,20 @@ export async function notifyDaily(token: string | null): Promise<void> {
   await readJson<{ ok: boolean }>(response)
 }
 
+export type R2Backup = { key: string; size: number; uploaded: string }
+
+export async function listR2Backups(token: string | null): Promise<R2Backup[]> {
+  const response = await fetch('/api/admin/backups/r2', request(token))
+  const body = await readJson<{ backups: R2Backup[] }>(response)
+  return body.backups
+}
+
+export async function restoreR2Backup(token: string | null, key: string): Promise<{ attendance: number; employees: number; branches: number; settings: number }> {
+  const response = await fetch(
+    '/api/admin/backup/restore-r2',
+    request(token, { method: 'POST', body: JSON.stringify({ key }) }),
+  )
+  const body = await readJson<{ ok: boolean; restored: { attendance: number; employees: number; branches: number; settings: number } }>(response)
+  return body.restored
+}
+
