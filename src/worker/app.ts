@@ -741,6 +741,25 @@ const buildTeamReport = async (
   }
 }
 
+function buildPayrollCsv(report: TeamReport): string {
+  const lines = ['ชื่อ,กะ,วันที่มีเวลา,นาทีรวม,นาที OT,สาย (วัน)']
+  for (const member of report.members) {
+    const lateDays = member.monthDays.filter((day) => day.status === 'late').length
+    const escape = (value: string) => `"${String(value).replace(/"/g, '""')}"`
+    lines.push(
+      [
+        escape(member.name),
+        escape(member.shift ?? '-'),
+        member.month.days,
+        member.month.minutes,
+        member.month.otMinutes,
+        lateDays,
+      ].join(','),
+    )
+  }
+  return lines.join('\n')
+}
+
 export function createApp(authenticate: Authenticate = currentUser) {
   const app = new Hono<AppContext>()
 
@@ -1653,11 +1672,11 @@ export function createApp(authenticate: Authenticate = currentUser) {
     return c.json({ ok: true, acknowledged })
   })
 
-  const handleAnomalyFalsePositive = async (c: any) => {
+  const handleAnomalyFalsePositive = async (c: Context<AppContext>) => {
     const denied = await guard(c, authenticate, 'team')
     if (denied) return denied
-    const db = c.get('db') as D1Database
-    const user = c.get('user') as { id: string }
+    const db = c.get('db')
+    const user = c.get('user')
     const body = (await c.req.json().catch(() => null)) as { id?: unknown; ids?: unknown } | null
     const anomalyActions = ['duplicate_punch', 'suspicious_travel', 'shared_device']
     const ids = Array.isArray(body?.ids)
@@ -1683,18 +1702,10 @@ export function createApp(authenticate: Authenticate = currentUser) {
         await insertAudit(db, user.id, 'anomaly_false_positive', id)
         marked += 1
       }
-      const ackedExisting = await db
-        .prepare("SELECT id FROM audit_log WHERE action = 'anomaly_acknowledged' AND detail = ?")
-        .bind(id)
-        .first<{ id: string }>()
-      if (!ackedExisting) {
-        await insertAudit(db, user.id, 'anomaly_acknowledged', id)
-      }
     }
     return c.json({ ok: true, marked })
   }
   app.post('/api/team/anomalies/false-positive', handleAnomalyFalsePositive)
-  app.post('/api/team/anomalies/mark-false-positive', handleAnomalyFalsePositive)
 
   app.post('/api/team/anomalies/correct', async (c) => {
     const denied = await guard(c, authenticate, 'admin')
@@ -2372,17 +2383,6 @@ export function createApp(authenticate: Authenticate = currentUser) {
     return c.json({ ok: true })
   })
 
-  app.post('/api/push/unsubscribe', async (c) => {
-    const denied = await guard(c, authenticate, 'auth')
-    if (denied) return denied
-    const db = c.get('db')
-    const body = (await c.req.json().catch(() => null)) as { endpoint?: unknown } | null
-    const endpoint = typeof body?.endpoint === 'string' ? body.endpoint : null
-    if (!endpoint) return c.json({ error: 'กรุณาระบุ endpoint' }, 400)
-    await db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').bind(endpoint).run()
-    return c.json({ ok: true })
-  })
-
   /* --------------------------- Payroll export --------------------------- */
 
   app.post('/api/team/payroll/export', async (c) => {
@@ -2391,42 +2391,24 @@ export function createApp(authenticate: Authenticate = currentUser) {
     if (!(await isManagerOrOwner(c.req.raw, c.get('user'), c.env, c.get('db')))) return c.json({ error: 'forbidden' }, 403)
     const db = c.get('db')
     await ensureSchema(db)
-    const body = (await c.req.json().catch(() => null)) as { month?: unknown; lock?: unknown } | null
+    const body = (await c.req.json().catch(() => null)) as { month?: unknown } | null
     const month = typeof body?.month === 'string' ? body.month : ''
     if (!isMonthKey(month)) return c.json({ error: 'รูปแบบเดือนไม่ถูกต้อง' }, 400)
-    const lock = body?.lock !== false
     const report = await buildTeamReport(db, c.env, `${month}-01`, month, identityMode(c.req.raw, c.env))
-    const lines = ['ชื่อ,กะ,วันที่มีเวลา,นาทีรวม,นาที OT,สาย (วัน)']
-    for (const member of report.members) {
-      const lateDays = member.monthDays.filter((d) => d.status === 'late').length
-      const escape = (value: string) => `"${String(value).replace(/"/g, '""')}"`
-      lines.push(
-        [
-          escape(member.name),
-          escape(member.shift ?? '-'),
-          member.month.days,
-          member.month.minutes,
-          member.month.otMinutes,
-          lateDays,
-        ].join(','),
-      )
+    const csv = buildPayrollCsv(report)
+    const lockedRaw = await getSetting(db, LOCKED_MONTHS_KEY)
+    let locked: string[] = []
+    if (lockedRaw) {
+      try {
+        locked = JSON.parse(lockedRaw)
+      } catch {
+        locked = []
+      }
     }
-    const csv = lines.join('\n')
-    if (lock) {
-      const lockedRaw = await getSetting(db, LOCKED_MONTHS_KEY)
-      let locked: string[] = []
-      if (lockedRaw) {
-        try {
-          locked = JSON.parse(lockedRaw)
-        } catch {
-          locked = []
-        }
-      }
-      if (!locked.includes(month)) {
-        const next = [...locked, month].sort()
-        await setSetting(db, LOCKED_MONTHS_KEY, JSON.stringify(next))
-        await insertAudit(db, c.get('user').id, 'locked_months_changed', next.join(', '))
-      }
+    if (!locked.includes(month)) {
+      const next = [...locked, month].sort()
+      await setSetting(db, LOCKED_MONTHS_KEY, JSON.stringify(next))
+      await insertAudit(db, c.get('user').id, 'locked_months_changed', next.join(', '))
     }
     await insertAudit(db, c.get('user').id, 'payroll_exported', month)
     let key: string | null = null
@@ -2436,16 +2418,6 @@ export function createApp(authenticate: Authenticate = currentUser) {
       await files.put(key, csv, { httpMetadata: { contentType: 'text/csv' } })
     }
     return c.json({ ok: true, month, csv, key })
-  })
-  app.post('/api/team/payroll/export-and-lock', async (c) => {
-    const body = await c.req.text()
-    const req = new Request(c.req.raw.url.replace('/export-and-lock', '/export'), { method: 'POST', headers: c.req.raw.headers, body })
-    return app.fetch(req, c.env, c.executionCtx)
-  })
-  app.post('/api/team/export-payroll', async (c) => {
-    const body = await c.req.text()
-    const req = new Request(c.req.raw.url.replace('/export-payroll', '/payroll/export'), { method: 'POST', headers: c.req.raw.headers, body })
-    return app.fetch(req, c.env, c.executionCtx)
   })
 
   /* --------------------------- Branches (manager) --------------------------- */
@@ -4422,22 +4394,7 @@ export async function runMonthlyPayrollExport(env: Env): Promise<void> {
   const month = `${bangkok.getUTCFullYear()}-${String(bangkok.getUTCMonth() + 1).padStart(2, '0')}`
   try {
     const report = await buildTeamReport(db, env, `${month}-01`, month, 'line')
-    const lines = ['ชื่อ,กะ,วันที่มีเวลา,นาทีรวม,นาที OT,สาย (วัน)']
-    for (const member of report.members) {
-      const lateDays = member.monthDays.filter((d) => d.status === 'late').length
-      const escape = (value: string) => `"${String(value).replace(/"/g, '""')}"`
-      lines.push(
-        [
-          escape(member.name),
-          escape(member.shift ?? '-'),
-          member.month.days,
-          member.month.minutes,
-          member.month.otMinutes,
-          lateDays,
-        ].join(','),
-      )
-    }
-    const csv = lines.join('\n')
+    const csv = buildPayrollCsv(report)
     const lockedRaw = await getSetting(db, LOCKED_MONTHS_KEY)
     let locked: string[] = []
     if (lockedRaw) {

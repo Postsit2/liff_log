@@ -913,18 +913,10 @@ export async function subscribePush(
   await readJson<{ ok: boolean }>(response)
 }
 
-export async function unsubscribePush(token: string | null, endpoint: string): Promise<void> {
-  const response = await fetch(
-    '/api/push/unsubscribe',
-    request(token, { method: 'POST', body: JSON.stringify({ endpoint }) }),
-  )
-  await readJson<{ ok: boolean }>(response)
-}
-
 export async function exportPayroll(token: string | null, month: string): Promise<{ csv: string; key: string | null }> {
   const response = await fetch(
     '/api/team/payroll/export',
-    request(token, { method: 'POST', body: JSON.stringify({ month, lock: true }) }),
+    request(token, { method: 'POST', body: JSON.stringify({ month }) }),
   )
   const body = await readJson<{ ok: boolean; csv: string; key: string | null }>(response)
   return { csv: body.csv, key: body.key }
