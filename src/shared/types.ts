@@ -40,6 +40,8 @@ export type AttendanceState = {
   mode: IdentityMode
   /** Shift / position key assigned to this employee, if any. */
   shift?: ShiftKey | null
+  /** Scheduled shift for today from the roster, if any. */
+  rosterShift?: ShiftKey | null
   today: DaySummary
   /** Newest day first. Includes today when it has records. */
   days: DaySummary[]

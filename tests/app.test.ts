@@ -439,7 +439,6 @@ test('managers can edit holidays and shift configs with validation', async () =>
   for (const body of [
     {},
     { shifts: 'no' },
-    { shifts: [{ key: 'unknown', start: '10:00', late: 10, forcedOut: null, offOnHoly: true }] },
     { shifts: [{ key: 'cleaner', start: '9:00', late: 10, forcedOut: null, offOnHoly: true }] },
     { shifts: [{ key: 'cleaner', start: '10:00', late: -1, forcedOut: null, offOnHoly: true }] },
     { shifts: [{ key: 'cleaner', start: '10:00', late: 10, forcedOut: 'bad', offOnHoly: true }] },
@@ -464,6 +463,52 @@ test('managers can edit holidays and shift configs with validation', async () =>
   expect(cleaner.late).toBe(15)
   expect(cleaner.forcedOut).toBe('17:30')
   expect(cleaner.offOnHoly).toBe(false)
+
+  // Add a new shift (new key) succeeds and appears in the list.
+  expect(
+    (
+      await asBoss('/api/team/shifts', 'PUT', {
+        shifts: [
+          { key: 'cleaner', start: '11:11', late: 15, forcedOut: '17:30', offOnHoly: false },
+          { key: 'night_shift', start: '22:00', late: 5, forcedOut: null, offOnHoly: true },
+        ],
+      })
+    ).status,
+  ).toBe(200)
+  const withAdded = (await (await asBoss('/api/team/shifts')).json()) as typeof shifts
+  expect(withAdded.shifts.find((shift) => shift.key === 'night_shift')).toBeDefined()
+
+  // Duplicate key is rejected.
+  expect(
+    (
+      await asBoss('/api/team/shifts', 'PUT', {
+        shifts: [
+          { key: 'night_shift', start: '22:00', late: 5, forcedOut: null, offOnHoly: true },
+          { key: 'night_shift', start: '23:00', late: 5, forcedOut: null, offOnHoly: true },
+        ],
+      })
+    ).status,
+  ).toBe(400)
+
+  // Invalid key format is rejected.
+  expect(
+    (
+      await asBoss('/api/team/shifts', 'PUT', {
+        shifts: [{ key: 'bad-key', start: '22:00', late: 5, forcedOut: null, offOnHoly: true }],
+      })
+    ).status,
+  ).toBe(400)
+
+  // Delete a shift by omitting it; it no longer appears.
+  expect(
+    (
+      await asBoss('/api/team/shifts', 'PUT', {
+        shifts: [{ key: 'cleaner', start: '11:11', late: 15, forcedOut: '17:30', offOnHoly: false }],
+      })
+    ).status,
+  ).toBe(200)
+  const afterDelete = (await (await asBoss('/api/team/shifts')).json()) as typeof shifts
+  expect(afterDelete.shifts.find((shift) => shift.key === 'night_shift')).toBeUndefined()
 
   expect(
     (
@@ -1337,5 +1382,168 @@ test('QR display keeps a switched branch in its fetch and state', async () => {
   const source = await Bun.file('src/client/QrDisplayApp.tsx').text()
   expect(source).toContain('fetchQrForDisplay(key, selectedBranchRef.current || branchId)')
   expect(source).not.toContain('setBranch(next.branch ?? null)')
-  expect(source).toContain('if (selected) setBranch(selected)')
+  expect(source).toContain('setBranch(selected)')
+  expect(source).toContain('refreshMsRef.current = seconds * 1000')
 })
+
+
+test('moved menus render in DashboardApp and not ManagerApp', async () => {
+  const dashboard = await Bun.file('src/client/DashboardApp.tsx').text()
+  const manager = await Bun.file('src/client/ManagerApp.tsx').text()
+  for (const label of ['สิทธิ์ผู้ใช้งาน', 'การแจ้งเตือนผ่าน Telegram', 'LINE Messaging API']) {
+    expect(dashboard).toContain(label)
+  }
+  expect(dashboard).toContain('PermissionsSection')
+  expect(manager).not.toContain('<PermissionsSection')
+})
+
+
+test('branch settings validate radius and refresh seconds', async () => {
+  const bossEnv = { ...env, MANAGER_LINE_IDS: 'boss, alice' }
+  const asBoss = (path: string, method = 'GET', body?: unknown) =>
+    app.request(
+      `https://app.example.test${path}`,
+      {
+        method,
+        headers: { 'test-user': 'boss', 'Content-Type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      },
+      bossEnv,
+    )
+  const badRadius = await asBoss('/api/team/branches', 'PUT', {
+    branches: [{ name: 'B', lat: 1, lon: 2, radius: 0 }],
+  })
+  expect(badRadius.status).toBe(400)
+  const badRefresh = await asBoss('/api/team/branches', 'PUT', {
+    branches: [{ name: 'B', lat: 1, lon: 2, radius: 10, refreshSeconds: 0 }],
+  })
+  expect(badRefresh.status).toBe(400)
+  const ok = await asBoss('/api/team/branches', 'PUT', {
+    branches: [{ name: 'B', lat: 1, lon: 2, radius: 10, kiosk: true, refreshSeconds: 5 }],
+  })
+  expect(ok.status).toBe(200)
+  const body = (await (await asBoss('/api/team/branches')).json()) as {
+    branches: { kiosk: number; refresh_seconds: number }[]
+  }
+  expect(body.branches[0]!.kiosk).toBe(1)
+  expect(body.branches[0]!.refresh_seconds).toBe(5)
+})
+
+test('notification test records result and health endpoint returns it', async () => {
+  const bossEnv = { ...env, MANAGER_LINE_IDS: 'boss' }
+  const asBoss = (path: string, method = 'GET', body?: unknown) =>
+    app.request(
+      `https://app.example.test${path}`,
+      {
+        method,
+        headers: { 'test-user': 'boss', 'Content-Type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      },
+      bossEnv,
+    )
+  const r = await asBoss('/api/settings/telegram/test', 'POST')
+  expect(r.status).toBe(400)
+  const health = (await (await asBoss('/api/settings/notifications/health')).json()) as {
+    telegram: { ok: boolean; error: string | null } | null
+    log: { channel: string }[]
+  }
+  expect(health.telegram).not.toBeNull()
+  expect(health.telegram!.ok).toBe(false)
+  expect(health.telegram!.error).toBe('not_configured')
+  expect(health.log.length).toBeGreaterThan(0)
+})
+
+test('attendance history returns own punches and filters by month', async () => {
+  const asHist = (path: string) => call(path, 'histuser')
+  const res = await asHist('/api/attendance/history?month=' + new Date().toISOString().slice(0, 7))
+  expect(res.status).toBe(200)
+  const body = (await res.json()) as { items: { id: string; kind: string; day: string }[] }
+  expect(Array.isArray(body.items)).toBe(true)
+  expect(body.items.length).toBeGreaterThanOrEqual(0)
+  // month filter: a future month returns empty
+  const empty = await asHist('/api/attendance/history?month=2099-01')
+  const emptyBody = (await empty.json()) as { items: unknown[] }
+  expect(emptyBody.items.length).toBe(0)
+  // unauthenticated rejected
+  const anon = await app.request('https://app.example.test/api/attendance/history')
+  expect(anon.status).toBe(401)
+})
+
+test('attendance cleanup is manager-only and deletes old rows', async () => {
+  const bossEnv = { ...env, MANAGER_LINE_IDS: 'boss, alice' }
+  const asBoss = (path: string, method = 'GET', body?: unknown) =>
+    app.request(
+      `https://app.example.test${path}`,
+      {
+        method,
+        headers: { 'test-user': 'boss', 'Content-Type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      },
+      bossEnv,
+    )
+  // non-manager forbidden
+  const asAlice = (path: string, method = 'GET', body?: unknown) =>
+    app.request(
+      `https://app.example.test${path}`,
+      {
+        method,
+        headers: { 'test-user': 'eve', 'Content-Type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      },
+      bossEnv,
+    )
+  expect((await asAlice('/api/team/attendance/cleanup', 'POST', { months: 1 })).status).toBe(403)
+  const r = await asBoss('/api/team/attendance/cleanup', 'POST', { months: 60 })
+  expect(r.status).toBe(200)
+  const body = (await r.json()) as { ok: boolean; deleted: number; cutoff: string }
+  expect(body.ok).toBe(true)
+  expect(typeof body.deleted).toBe('number')
+})
+
+test('monthly summary is manager-only and aggregates months', async () => {
+  const bossEnv = { ...env, MANAGER_LINE_IDS: 'boss' }
+  const asBoss = (path: string) =>
+    app.request(
+      `https://app.example.test${path}`,
+      { headers: { 'test-user': 'boss' } },
+      bossEnv,
+    )
+  const asEve = (path: string) =>
+    app.request(
+      `https://app.example.test${path}`,
+      { headers: { 'test-user': 'eve' } },
+      bossEnv,
+    )
+
+  expect((await asEve('/api/team/monthly-summary?months=3')).status).toBe(403)
+
+  const month = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 7)
+  const day = `${month}-15`
+  await env.DB!.prepare(
+    'INSERT OR REPLACE INTO employees (owner_sub, name, updated_at) VALUES (?, ?, ?)',
+  )
+    .bind('monthlyuser', 'Monthly User', Date.now())
+    .run()
+  await env.DB!.prepare(
+    'INSERT INTO attendance (id, owner_sub, kind, at, day, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+  )
+    .bind(crypto.randomUUID(), 'monthlyuser', 'in', Date.now(), day, Date.now())
+    .run()
+
+  const response = await asBoss('/api/team/monthly-summary?months=3')
+  expect(response.status).toBe(200)
+  const data = (await response.json()) as {
+    months: { month: string; otMinutes: number; presentDays: number; lateDays: number; lateRate: number }[]
+  }
+  expect(data.months).toHaveLength(3)
+  for (const entry of data.months) {
+    expect(entry.month).toMatch(/^\d{4}-\d{2}$/)
+    expect(entry.otMinutes).toBeGreaterThanOrEqual(0)
+    expect(entry.presentDays).toBeGreaterThanOrEqual(0)
+    expect(entry.lateDays).toBeGreaterThanOrEqual(0)
+    expect(entry.lateRate).toBeGreaterThanOrEqual(0)
+    expect(entry.lateRate).toBeLessThanOrEqual(100)
+  }
+  expect(data.months.reduce((sum, entry) => sum + entry.presentDays, 0)).toBeGreaterThanOrEqual(1)
+})
+

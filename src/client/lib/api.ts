@@ -1,4 +1,5 @@
 import type {
+  AttendanceRecord,
   AttendanceState,
   CorrectionRequest,
   PunchKind,
@@ -38,6 +39,12 @@ async function readJson<T>(response: Response): Promise<T> {
   }
   if (!body) throw new ApiError('เซิร์ฟเวอร์ตอบกลับไม่ถูกต้อง', 500)
   return body
+}
+
+export async function getAttendanceHistory(token: string | null, month: string): Promise<AttendanceRecord[]> {
+  const response = await fetch(`/api/attendance/history?month=${encodeURIComponent(month)}`, request(token))
+  const data = await readJson<{ items: AttendanceRecord[] }>(response)
+  return data.items
 }
 
 export async function getSession(token: string | null): Promise<Session> {
@@ -97,15 +104,97 @@ export async function punch(
   return readJson<AttendanceState>(response)
 }
 
-export async function getBranches(token: string | null): Promise<{ id: string; name: string; lat: number; lon: number; radius: number }[]> {
+export async function getBranches(token: string | null): Promise<{ id: string; name: string; lat: number; lon: number; radius: number; kiosk: number; refresh_seconds: number }[]> {
   const response = await fetch('/api/team/branches', request(token))
-  const data = await readJson<{ branches: { id: string; name: string; lat: number; lon: number; radius: number }[] }>(response)
+  const data = await readJson<{ branches: { id: string; name: string; lat: number; lon: number; radius: number; kiosk: number; refresh_seconds: number }[] }>(response)
   return data.branches
+}
+
+export async function getRoster(token: string | null, month?: string): Promise<{ date: string; ownerSub: string; shift: string }[]> {
+  const qs = month ? `?month=${encodeURIComponent(month)}` : ''
+  const response = await fetch(`/api/team/roster${qs}`, request(token))
+  const data = await readJson<{ items: { date: string; owner_sub: string; shift: string }[] }>(response)
+  return data.items.map((i) => ({ date: i.date, ownerSub: i.owner_sub, shift: i.shift }))
+}
+
+export async function saveRoster(token: string | null, date: string, ownerSub: string, shift: string): Promise<void> {
+  const response = await fetch('/api/team/roster', request(token, { method: 'POST', body: JSON.stringify({ date, ownerSub, shift }) }))
+  await readJson(response)
+}
+
+export async function deleteRoster(token: string | null, date: string, ownerSub: string): Promise<void> {
+  const response = await fetch('/api/team/roster', request(token, { method: 'DELETE', body: JSON.stringify({ date, ownerSub }) }))
+  await readJson(response)
+}
+
+export type ShiftSwap = {
+  id: string
+  date: string
+  requesterSub: string
+  targetSub: string
+  reason: string | null
+  status: string
+  createdAt: number
+  decidedBy: string | null
+  decidedAt: number | null
+  decisionNote: string | null
+}
+
+export async function getShiftSwaps(token: string | null, status?: string): Promise<ShiftSwap[]> {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : ''
+  const response = await fetch(`/api/team/shift-swaps${qs}`, request(token))
+  const data = await readJson<{ items: { id: string; date: string; requester_sub: string; target_sub: string; reason: string | null; status: string; created_at: number; decided_by: string | null; decided_at: number | null; decision_note: string | null }[] }>(response)
+  return data.items.map((i) => ({
+    id: i.id,
+    date: i.date,
+    requesterSub: i.requester_sub,
+    targetSub: i.target_sub,
+    reason: i.reason,
+    status: i.status,
+    createdAt: i.created_at,
+    decidedBy: i.decided_by,
+    decidedAt: i.decided_at,
+    decisionNote: i.decision_note,
+  }))
+}
+
+export async function createShiftSwap(token: string | null, date: string, targetSub: string, reason?: string): Promise<string> {
+  const response = await fetch('/api/team/shift-swaps', request(token, { method: 'POST', body: JSON.stringify({ date, targetSub, reason }) }))
+  const data = await readJson<{ ok: boolean; id: string }>(response)
+  return data.id
+}
+
+export async function decideShiftSwap(token: string | null, id: string, approve: boolean, note?: string): Promise<void> {
+  const response = await fetch(`/api/team/shift-swaps/${id}/decide`, request(token, { method: 'POST', body: JSON.stringify({ approve, note }) }))
+  await readJson(response)
+}
+
+export async function getGpsSummary(token: string | null): Promise<{ id: string; name: string; radius: number; punches: number; avgDistance: number | null }[]> {
+  const response = await fetch('/api/team/gps-summary', request(token))
+  const data = await readJson<{ items: { id: string; name: string; radius: number; punches: number; avgDistance: number | null }[] }>(response)
+  return data.items
+}
+
+export async function cleanupAttendance(token: string | null, months: number): Promise<{ deleted: number; cutoff: string }> {
+  const response = await fetch('/api/team/attendance/cleanup', {
+    ...request(token),
+    method: 'POST',
+    headers: { ...(request(token).headers ?? {}), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ months }),
+  })
+  const data = await readJson<{ deleted: number; cutoff: string }>(response)
+  return data
+}
+
+export async function getAvailableMonths(token: string | null): Promise<string[]> {
+  const response = await fetch('/api/team/available-months', request(token))
+  const data = await readJson<{ months: string[] }>(response)
+  return data.months
 }
 
 export async function saveBranches(
   token: string | null,
-  branches: { id?: string; name: string; lat: number; lon: number; radius: number }[],
+  branches: { id?: string; name: string; lat: number; lon: number; radius: number; kiosk?: boolean; refreshSeconds?: number }[],
 ): Promise<void> {
   const response = await fetch(
     '/api/team/branches',
@@ -133,6 +222,15 @@ export async function getTrends(
   const response = await fetch(`/api/team/trends?month=${encodeURIComponent(month)}`, request(token))
   const data = await readJson<{ days: { day: string; checkIns: number; checkOuts: number }[] }>(response)
   return data.days
+}
+
+export async function getMonthlySummary(
+  token: string | null,
+  months = 6,
+): Promise<{ month: string; otMinutes: number; presentDays: number; lateDays: number; lateRate: number }[]> {
+  const response = await fetch(`/api/team/monthly-summary?months=${months}`, request(token))
+  const data = await readJson<{ months: { month: string; otMinutes: number; presentDays: number; lateDays: number; lateRate: number }[] }>(response)
+  return data.months
 }
 
 export async function getTeamReport(
@@ -686,6 +784,44 @@ export async function saveLineSettings(
 
 export async function testLineSettings(token: string | null): Promise<void> {
   const response = await fetch('/api/settings/line/test', request(token, { method: 'POST' }))
+  await readJson<{ ok: boolean }>(response)
+}
+
+export type NotificationHealthEntry = {
+  id: string
+  channel: string
+  ok: boolean
+  error: string | null
+  at: number
+  actor: string
+}
+
+export async function getNotificationHealth(token: string | null): Promise<{
+  telegram: NotificationHealthEntry | null
+  line: NotificationHealthEntry | null
+  log: NotificationHealthEntry[]
+}> {
+  const response = await fetch('/api/settings/notifications/health', request(token))
+  return readJson(response)
+}
+
+export async function getAnomalyThresholds(token: string | null): Promise<{
+  travelSpeedKmh: number
+  sharedDeviceWindowMs: number
+  duplicateWindowMs: number
+}> {
+  const response = await fetch('/api/settings/anomalies', request(token))
+  return readJson(response)
+}
+
+export async function saveAnomalyThresholds(
+  token: string | null,
+  values: { travelSpeedKmh: number; sharedDeviceWindowMs: number; duplicateWindowMs: number },
+): Promise<void> {
+  const response = await fetch(
+    '/api/settings/anomalies',
+    request(token, { method: 'PUT', body: JSON.stringify(values) }),
+  )
   await readJson<{ ok: boolean }>(response)
 }
 

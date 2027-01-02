@@ -35,14 +35,19 @@ import {
   getCorrectionRequests,
   decideCorrectionRequest,
   saveLockedMonths,
-  getManagerIds,
   saveManagerIds,
   getSession,
   getTeamReport,
   getBranches,
   saveBranches,
+  getAvailableMonths,
+  getGpsSummary,
+  cleanupAttendance,
+  getRoster,
+  saveRoster,
+  deleteRoster,
   editAttendance,
-  getTrends,
+  getMonthlySummary,
   notifyDaily,
   saveEmployeeShift,
   saveEmployeeNickname,
@@ -61,13 +66,6 @@ import {
   getQrDisplayLink,
   resetQrDisplayLink,
   setMemberLeave,
-  getTelegramSettings,
-  saveTelegramSettings,
-  testTelegramSettings,
-  connectTelegramWebhook,
-  getLineSettings,
-  saveLineSettings,
-  testLineSettings,
   listR2Backups,
   restoreR2Backup,
   getAnomalies,
@@ -75,8 +73,6 @@ import {
   acknowledgeAnomalies,
   createCorrectionFromAnomaly,
   type PersistedAnomaly,
-  type TelegramSettings,
-  type LineSettings,
   type R2Backup,
 } from './lib/api'
 import {
@@ -90,15 +86,13 @@ import {
   todayKey,
 } from './lib/format'
 import { downloadReportPdf } from './lib/pdf'
+import { RosterSection } from './RosterSection'
+import { ShiftSwapSection } from './ShiftSwapSection'
+import { AuditLogSection } from './AuditLogSection'
+import { AnalyticsSection } from './AnalyticsSection'
 
 const COLUMNS =
   'grid-cols-[1.7fr_0.85fr_1fr] sm:grid-cols-[1.45fr_0.6fr_0.6fr_0.95fr_0.8fr_0.9fr]'
-
-const splitLineIds = (value: string): string[] =>
-  value
-    .split(/[\s,]+/)
-    .map((item) => item.trim())
-    .filter(Boolean)
 
 const STATUS_META: Record<
   AttendanceStatus,
@@ -482,162 +476,6 @@ function SummaryCard({
       <p className="mt-2 text-[10.5px] font-semibold text-slate-400">{label}</p>
       <p className="mt-0.5 text-[14px] font-extrabold text-slate-900 tabular-nums">{value}</p>
     </div>
-  )
-}
-
-function PermissionsSection({
-  managerIds,
-  viewerIds,
-  dashboardIds,
-  canEditDashboard,
-  envCount,
-  managerInput,
-  viewerInput,
-  dashboardInput,
-  setManagerInput,
-  setViewerInput,
-  setDashboardInput,
-  saving,
-  onAddManager,
-  onAddViewer,
-  onAddDashboard,
-  onRemoveManager,
-  onRemoveViewer,
-  onRemoveDashboard,
-}: {
-  managerIds: string[]
-  viewerIds: string[]
-  dashboardIds: string[]
-  canEditDashboard: boolean
-  envCount: number
-  managerInput: string
-  viewerInput: string
-  dashboardInput: string
-  setManagerInput: (value: string) => void
-  setViewerInput: (value: string) => void
-  setDashboardInput: (value: string) => void
-  saving: boolean
-  onAddManager: () => void
-  onAddViewer: () => void
-  onAddDashboard: () => void
-  onRemoveManager: (id: string) => void
-  onRemoveViewer: (id: string) => void
-  onRemoveDashboard: (id: string) => void
-}) {
-  const list = (
-    ids: string[],
-    tone: 'manager' | 'viewer',
-    onRemove: (id: string) => void,
-    emptyText: string,
-  ) =>
-    ids.length === 0 ? (
-      <p className="mt-2 rounded-xl border border-dashed border-slate-200 px-3 py-3 text-[11px] text-slate-400">
-        {emptyText}
-      </p>
-    ) : (
-      <ul className="mt-2 space-y-1.5">
-        {ids.map((id) => (
-          <li
-            key={id}
-            className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-1.5 text-[11px] font-semibold text-slate-600"
-          >
-            <span className="min-w-0 break-all">{id}</span>
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => onRemove(id)}
-              className={
-                tone === 'manager'
-                  ? 'shrink-0 rounded-lg border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-600 disabled:opacity-50'
-                  : 'shrink-0 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-bold text-slate-500 disabled:opacity-50'
-              }
-            >
-              ลบ
-            </button>
-          </li>
-        ))}
-      </ul>
-    )
-
-  return (
-    <section className="mt-3 rounded-[26px] border border-white bg-white/90 p-4 shadow-[0_20px_50px_-44px_rgba(15,23,42,0.4)]">
-      <h2 className="text-[13px] font-extrabold text-slate-800">สิทธิ์ผู้ใช้งาน (LINE ID)</h2>
-      <p className="mt-1 text-[11px] font-medium text-slate-400">
-        กำหนดสิทธิ์ด้วย LINE ID แทนกะ: ผู้จัดการดูและจัดการหน้า /manager ได้ (ไม่เห็น /dashboard) · ผู้ดูดูหน้า /manager อย่างเดียว · ผู้ดูแลแดชบอร์ดเข้า /dashboard ได้ มีผลทันทีไม่ต้อง deploy ใหม่
-      </p>
-      <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <div className="rounded-2xl border border-slate-100 bg-white p-3">
-          <h3 className="text-[12px] font-extrabold text-slate-700">ผู้จัดการ (จัดการหน้า /manager)</h3>
-          {list(managerIds, 'manager', onRemoveManager, 'ยังไม่มีผู้จัดการที่เพิ่มจากหน้านี้')}
-          <div className="mt-2 flex gap-2">
-            <input
-              type="text"
-              value={managerInput}
-              onChange={(event) => setManagerInput(event.target.value)}
-              placeholder="LINE user id (ขึ้นต้นด้วย U)"
-              className="h-9 min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 text-[12px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
-            />
-            <button
-              type="button"
-              disabled={saving || !managerInput.trim()}
-              onClick={onAddManager}
-              className="h-9 shrink-0 rounded-xl bg-[#06C755] px-3 text-[11px] font-bold text-white transition hover:bg-[#05b34c] disabled:opacity-60"
-            >
-              {saving ? '…' : 'เพิ่ม'}
-            </button>
-          </div>
-          {envCount > 0 && (
-            <p className="mt-2 text-[10.5px] font-medium text-slate-400">
-              มีผู้จัดการจากค่าตั้งระบบ (MANAGER_LINE_IDS) อีก {envCount} คน
-            </p>
-          )}
-        </div>
-        <div className="rounded-2xl border border-slate-100 bg-white p-3">
-          <h3 className="text-[12px] font-extrabold text-slate-700">ผู้ดู (ดูอย่างเดียว)</h3>
-          {list(viewerIds, 'viewer', onRemoveViewer, 'ยังไม่มีผู้ดู')}
-          <div className="mt-2 flex gap-2">
-            <input
-              type="text"
-              value={viewerInput}
-              onChange={(event) => setViewerInput(event.target.value)}
-              placeholder="LINE user id (ขึ้นต้นด้วย U)"
-              className="h-9 min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 text-[12px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
-            />
-            <button
-              type="button"
-              disabled={saving || !viewerInput.trim()}
-              onClick={onAddViewer}
-              className="h-9 shrink-0 rounded-xl bg-slate-700 px-3 text-[11px] font-bold text-white transition hover:bg-slate-800 disabled:opacity-60"
-            >
-              {saving ? '…' : 'เพิ่ม'}
-            </button>
-          </div>
-        </div>
-        {canEditDashboard && (
-          <div className="rounded-2xl border border-slate-100 bg-white p-3 sm:col-span-2">
-            <h3 className="text-[12px] font-extrabold text-slate-700">ผู้ดูแลแดชบอร์ด (เข้า /dashboard ได้)</h3>
-            {list(dashboardIds, 'viewer', onRemoveDashboard, 'ยังไม่มีผู้ดูแลแดชบอร์ด')}
-            <div className="mt-2 flex gap-2">
-              <input
-                type="text"
-                value={dashboardInput}
-                onChange={(event) => setDashboardInput(event.target.value)}
-                placeholder="LINE user id (ขึ้นต้นด้วย U)"
-                className="h-9 min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 text-[12px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
-              />
-              <button
-                type="button"
-                disabled={saving || !dashboardInput.trim()}
-                onClick={onAddDashboard}
-                className="h-9 shrink-0 rounded-xl bg-[#06C755] px-3 text-[11px] font-bold text-white transition hover:bg-[#05b34c] disabled:opacity-60"
-              >
-                {saving ? '…' : 'เพิ่ม'}
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-    </section>
   )
 }
 
@@ -1144,6 +982,12 @@ export function ManagerApp() {
   const [error, setError] = useState<string | null>(null)
   const [date, setDate] = useState(() => todayKey())
   const [month, setMonth] = useState(() => todayKey().slice(0, 7))
+  const [availableMonths, setAvailableMonths] = useState<string[]>([])
+  const [rosterDate, setRosterDate] = useState(() => todayKey().slice(0, 10))
+  const [rosterEmployee, setRosterEmployee] = useState('')
+  const [rosterShift, setRosterShift] = useState('')
+  const [rosterList, setRosterList] = useState<{ date: string; ownerSub: string; shift: string }[]>([])
+  const [gpsSummary, setGpsSummary] = useState<{ id: string; name: string; radius: number; punches: number; avgDistance: number | null }[]>([])
   const [workStart, setWorkStart] = useState('09:00')
   const [savingStart, setSavingStart] = useState(false)
   const [officeLat, setOfficeLat] = useState('')
@@ -1165,9 +1009,7 @@ export function ManagerApp() {
   const [busyShiftId, setBusyShiftId] = useState<string | null>(null)
   const [busyNicknameId, setBusyNicknameId] = useState<string | null>(null)
   const [busyDeleteId, setBusyDeleteId] = useState<string | null>(null)
-  const [trendMonth, setTrendMonth] = useState(month)
-  const [trendDays, setTrendDays] = useState<{ day: string; checkIns: number; checkOuts: number }[]>([])
-  const [loadingTrends, setLoadingTrends] = useState(false)
+  const [monthlySummary, setMonthlySummary] = useState<{ month: string; otMinutes: number; presentDays: number; lateDays: number; lateRate: number }[]>([])
   const [editingRecord, setEditingRecord] = useState<AttendanceRecord | null>(null)
   const [editKind, setEditKind] = useState<'in' | 'out'>('in')
   const [editAt, setEditAt] = useState('')
@@ -1178,6 +1020,8 @@ export function ManagerApp() {
   const [notifying, setNotifying] = useState(false)
   const [holidays, setHolidays] = useState<{ day: string; note: string | null }[]>([])
   const [shiftConfigs, setShiftConfigs] = useState<ShiftConfig[]>([])
+  const [newShiftKey, setNewShiftKey] = useState('')
+  const [newShiftError, setNewShiftError] = useState<string | null>(null)
   const [editingHoliday, setEditingHoliday] = useState<string | null>(null)
   const [editingHolidayDay, setEditingHolidayDay] = useState('')
   const [editingHolidayNote, setEditingHolidayNote] = useState('')
@@ -1198,16 +1042,6 @@ export function ManagerApp() {
   const [corrections, setCorrections] = useState<CorrectionRequest[]>([])
   const [savingLock, setSavingLock] = useState(false)
   const [managerIds, setManagerIds] = useState<string[]>([])
-  const [telegramEnabled, setTelegramEnabled] = useState(false)
-  const [telegramChatId, setTelegramChatId] = useState('')
-  const [telegramBotToken, setTelegramBotToken] = useState('')
-  const [telegramHasToken, setTelegramHasToken] = useState(false)
-  const [savingTelegram, setSavingTelegram] = useState(false)
-  const [lineEnabled, setLineEnabled] = useState(true)
-  const [lineToken, setLineToken] = useState('')
-  const [lineHasToken, setLineHasToken] = useState(false)
-  const [savingLine, setSavingLine] = useState(false)
-  const [lineMessage, setLineMessage] = useState<string | null>(null)
   const [r2Backups, setR2Backups] = useState<R2Backup[]>([])
   const [loadingR2Backups, setLoadingR2Backups] = useState(false)
   const [restoringR2Key, setRestoringR2Key] = useState<string | null>(null)
@@ -1284,6 +1118,12 @@ export function ManagerApp() {
         getBranches(token)
           .then((items) => setBranches(items))
           .catch(() => {})
+        getAvailableMonths(token)
+          .then((items) => setAvailableMonths(items))
+          .catch(() => {})
+        getMonthlySummary(token, 6)
+          .then((items) => setMonthlySummary(items))
+          .catch(() => {})
       }
       if (session.canManage) {
         void acknowledgeNewEmployees(token).catch(() => {})
@@ -1312,30 +1152,6 @@ export function ManagerApp() {
         }
         try {
           setCorrections(await getCorrectionRequests(token))
-        } catch {
-          // ignore
-        }
-        try {
-          const access = await getManagerIds(token)
-          setManagerIds(access.ids)
-          setViewerIds(access.viewerIds ?? [])
-          setDashboardIds(access.dashboardIds ?? [])
-          setManagerEnvCount(access.envCount)
-        } catch {
-          // ignore
-        }
-        try {
-          const telegram = await getTelegramSettings(token)
-          setTelegramEnabled(telegram.enabled)
-          setTelegramChatId(telegram.chatId)
-          setTelegramHasToken(telegram.hasToken)
-        } catch {
-          // ignore
-        }
-        try {
-          const line = await getLineSettings(token)
-          setLineEnabled(line.enabled)
-          setLineHasToken(line.hasToken)
         } catch {
           // ignore
         }
@@ -1590,18 +1406,6 @@ export function ManagerApp() {
     [busyDeleteId, token, load],
   )
 
-  const loadTrends = useCallback(async () => {
-    setLoadingTrends(true)
-    setError(null)
-    try {
-      setTrendDays(await getTrends(token, trendMonth))
-    } catch (caught) {
-      setError(messageOf(caught))
-    } finally {
-      setLoadingTrends(false)
-    }
-  }, [token, trendMonth])
-
   const monthLocked = Boolean(report?.lockedMonths?.includes(month))
 
   const toggleMonthLock = useCallback(async () => {
@@ -1626,124 +1430,6 @@ export function ManagerApp() {
       setSavingLock(false)
     }
   }, [savingLock, monthLocked, report, month, token, load])
-
-  const savePermissions = useCallback(
-    async (nextManagers: string[], nextViewers: string[], nextDashboard?: string[]) => {
-      if (savingPermissions) return
-      setSavingPermissions(true)
-      setError(null)
-      try {
-        const saved = await saveManagerIds(token, nextManagers, nextViewers, nextDashboard)
-        setManagerIds(saved.ids)
-        setViewerIds(saved.viewerIds ?? nextViewers)
-        setDashboardIds(saved.dashboardIds ?? dashboardIds)
-        setManagerInput('')
-        setViewerInput('')
-        setDashboardInput('')
-        await load()
-      } catch (caught) {
-        setError(messageOf(caught))
-      } finally {
-        setSavingPermissions(false)
-      }
-    },
-    [savingPermissions, token, load, dashboardIds],
-  )
-
-  const addManager = useCallback(() => {
-    const ids = splitLineIds(managerInput)
-    if (!ids.length) return
-    void savePermissions([...new Set([...managerIds, ...ids])], viewerIds, dashboardIds)
-  }, [managerInput, managerIds, viewerIds, dashboardIds, savePermissions])
-
-  const addViewer = useCallback(() => {
-    const ids = splitLineIds(viewerInput)
-    if (!ids.length) return
-    void savePermissions(managerIds, [...new Set([...viewerIds, ...ids])], dashboardIds)
-  }, [viewerInput, managerIds, viewerIds, dashboardIds, savePermissions])
-
-  const addDashboard = useCallback(() => {
-    const ids = splitLineIds(dashboardInput)
-    if (!ids.length) return
-    void savePermissions(managerIds, viewerIds, [...new Set([...dashboardIds, ...ids])])
-  }, [dashboardInput, managerIds, viewerIds, dashboardIds, savePermissions])
-
-  const saveTelegram = useCallback(async () => {
-    if (savingTelegram) return
-    setSavingTelegram(true)
-    setTelegramMessage(null)
-    setError(null)
-    try {
-      await saveTelegramSettings(token, {
-        enabled: telegramEnabled,
-        chatId: telegramChatId,
-        botToken: telegramBotToken || undefined,
-      })
-      if (telegramBotToken) setTelegramHasToken(true)
-      setTelegramBotToken('')
-      setTelegramMessage('บันทึกการตั้งค่า Telegram แล้ว')
-    } catch (caught) {
-      setError(messageOf(caught))
-    } finally {
-      setSavingTelegram(false)
-    }
-  }, [savingTelegram, token, telegramEnabled, telegramChatId, telegramBotToken])
-
-  const saveLine = useCallback(async () => {
-    if (savingLine) return
-    setSavingLine(true)
-    setLineMessage(null)
-    setError(null)
-    try {
-      await saveLineSettings(token, {
-        enabled: lineEnabled,
-        token: lineToken || undefined,
-      })
-      if (lineToken) setLineHasToken(true)
-      setLineToken('')
-      setLineMessage('บันทึกการตั้งค่า LINE API แล้ว')
-    } catch (caught) {
-      setError(messageOf(caught))
-    } finally {
-      setSavingLine(false)
-    }
-  }, [savingLine, token, lineEnabled, lineToken])
-
-  const testLine = useCallback(async () => {
-    setLineMessage(null)
-    setError(null)
-    try {
-      await testLineSettings(token)
-      setLineMessage('ส่งข้อความทดสอบ LINE สำเร็จ')
-    } catch (caught) {
-      setError(messageOf(caught))
-    }
-  }, [token])
-
-  const testTelegram = useCallback(async () => {
-    setTelegramMessage(null)
-    setError(null)
-    try {
-      await testTelegramSettings(token)
-      setTelegramMessage('ส่งข้อความทดสอบไปยัง Telegram แล้ว')
-    } catch (caught) {
-      setError(messageOf(caught))
-    }
-  }, [token])
-
-  const connectWebhook = useCallback(async () => {
-    setConnectingWebhook(true)
-    setWebhookMessage(null)
-    setError(null)
-    try {
-      const result = await connectTelegramWebhook(token)
-      setWebhookMessage(`เชื่อมต่อ Webhook แล้ว: ${result.url}`)
-    } catch (caught) {
-      setError(messageOf(caught))
-    } finally {
-      setConnectingWebhook(false)
-    }
-  }, [token])
 
   const openEditRecord = useCallback((record: AttendanceRecord) => {
     setEditingRecord(record)
@@ -1978,12 +1664,27 @@ export function ManagerApp() {
                 </label>
                 <label className="flex flex-col gap-1">
                   <span className="text-[10.5px] font-bold text-slate-400">เดือนที่รวมยอด</span>
-                  <input
-                    type="month"
-                    value={month}
-                    onChange={(event) => setMonth(event.target.value)}
-                    className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-[12.5px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
-                  />
+                  {availableMonths.length > 0 ? (
+                    <select
+                      value={month}
+                      onChange={(event) => setMonth(event.target.value)}
+                      className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-[12.5px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
+                    >
+                      {!availableMonths.includes(month) && (
+                        <option value={month}>{month}</option>
+                      )}
+                      {availableMonths.map((m) => (
+                        <option key={m} value={m}>{m}</option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="month"
+                      value={month}
+                      onChange={(event) => setMonth(event.target.value)}
+                      className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-[12.5px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
+                    />
+                  )}
                 </label>
                 <button
                   type="button"
@@ -2021,6 +1722,107 @@ export function ManagerApp() {
                 >
                   ดาวน์โหลด CSV
                 </button>
+                <button
+                  type="button"
+                  disabled={!report}
+                  onClick={() => {
+                    if (!report) return
+                    const escape = (value: string) =>
+                      `"${String(value).replace(/"/g, '""')}"`
+                    const lines = [
+                      ['ชื่อ', 'กะ', 'วันที่มีเวลา', 'นาทีรวม', 'นาที OT', 'สาย (วัน)'].join(','),
+                    ]
+                    for (const member of report.members) {
+                      const lateDays = member.monthDays.filter((d) => d.status === 'late').length
+                      lines.push(
+                        [
+                          escape(member.name),
+                          escape(member.shift ?? '-'),
+                          member.month.days,
+                          member.month.minutes,
+                          member.month.otMinutes,
+                          lateDays,
+                        ].join(','),
+                      )
+                    }
+                    const blob = new Blob(['\uFEFF' + lines.join('\n')], {
+                      type: 'text/csv;charset=utf-8',
+                    })
+                    const url = URL.createObjectURL(blob)
+                    const link = document.createElement('a')
+                    link.href = url
+                    link.download = `payroll-${report.month}.csv`
+                    link.click()
+                    URL.revokeObjectURL(url)
+                  }}
+                  className="inline-flex h-10 items-center justify-center rounded-xl border border-slate-200 bg-white px-3 text-[12px] font-bold text-slate-600 transition hover:bg-slate-50 disabled:opacity-50"
+                >
+                  ดาวน์โหลดเงินเดือน CSV
+                </button>
+                <button
+                  type="button"
+                  disabled={!report}
+                  onClick={() => {
+                    if (!report) return
+                    const escape = (value: string) =>
+                      String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+                    const rows = report.members.map((m) => {
+                      const lateDays = m.monthDays.filter((d) => d.status === 'late').length
+                      return `<tr><td>${escape(m.name)}</td><td>${escape(m.shift ?? '-')}</td><td>${m.month.days}</td><td>${m.month.minutes}</td><td>${m.month.otMinutes}</td><td>${lateDays}</td></tr>`
+                    })
+                    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>td,th{border:1px solid #ccc;padding:4px}table{border-collapse:collapse}</style></head><body><table><thead><tr><th>ชื่อ</th><th>กะ</th><th>วันที่มีเวลา</th><th>นาทีรวม</th><th>นาที OT</th><th>สาย (วัน)</th></tr></thead><tbody>${rows.join('')}</tbody></table></body></html>`
+                    const blob = new Blob([html], { type: 'application/vnd.ms-excel' })
+                    const url = URL.createObjectURL(blob)
+                    const link = document.createElement('a')
+                    link.href = url
+                    link.download = `payroll-${report.month}.xls`
+                    link.click()
+                    URL.revokeObjectURL(url)
+                  }}
+                  className="inline-flex h-10 items-center justify-center rounded-xl border border-slate-200 bg-white px-3 text-[12px] font-bold text-slate-600 transition hover:bg-slate-50 disabled:opacity-50"
+                >
+                  ดาวน์โหลด Excel
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!token) return
+                    if (!window.confirm('ลบข้อมูลลงเวลาเก่ากว่า 12 เดือน?')) return
+                    try {
+                      const r = await cleanupAttendance(token, 12)
+                      setError(`ลบ ${r.deleted} รายการ (ก่อน ${r.cutoff})`)
+                    } catch {
+                      setError('ลบข้อมูลเก่าไม่สำเร็จ')
+                    }
+                  }}
+                  className="inline-flex h-10 items-center justify-center rounded-xl border border-rose-200 bg-white px-3 text-[12px] font-bold text-rose-600 transition hover:bg-rose-50"
+                >
+                  ลบข้อมูลเก่า
+                </button>
+                <RosterSection
+                  token={token}
+                  report={report}
+                  shifts={shiftConfigs}
+                  month={month}
+                  rosterDate={rosterDate}
+                  setRosterDate={setRosterDate}
+                  rosterEmployee={rosterEmployee}
+                  setRosterEmployee={setRosterEmployee}
+                  rosterShift={rosterShift}
+                  setRosterShift={setRosterShift}
+                  rosterList={rosterList}
+                  setRosterList={setRosterList}
+                  setError={setError}
+                />
+                <ShiftSwapSection token={token} setError={setError} />
+                <AuditLogSection
+                  token={token}
+                  audit={audit}
+                  setAudit={setAudit}
+                  gpsSummary={gpsSummary}
+                  setGpsSummary={setGpsSummary}
+                  setError={setError}
+                />
                 <label className="flex flex-col gap-1">
                   <span className="flex items-center gap-1 text-[10.5px] font-bold text-slate-400">
                     เวลาเข้างานมาตรฐาน
@@ -2293,168 +2095,7 @@ export function ManagerApp() {
               </button>
             </section>
 
-            {session?.canManage && (
-              <PermissionsSection
-                managerIds={managerIds}
-                viewerIds={viewerIds}
-                dashboardIds={dashboardIds}
-                canEditDashboard={Boolean(session?.canDashboard)}
-                envCount={managerEnvCount}
-                managerInput={managerInput}
-                viewerInput={viewerInput}
-                dashboardInput={dashboardInput}
-                setManagerInput={setManagerInput}
-                setViewerInput={setViewerInput}
-                setDashboardInput={setDashboardInput}
-                saving={savingPermissions}
-                onAddManager={addManager}
-                onAddViewer={addViewer}
-                onAddDashboard={addDashboard}
-                onRemoveManager={(id) =>
-                  void savePermissions(
-                    managerIds.filter((item) => item !== id),
-                    viewerIds,
-                    dashboardIds,
-                  )
-                }
-                onRemoveViewer={(id) =>
-                  void savePermissions(
-                    managerIds,
-                    viewerIds.filter((item) => item !== id),
-                    dashboardIds,
-                  )
-                }
-                onRemoveDashboard={(id) =>
-                  void savePermissions(managerIds, viewerIds, dashboardIds.filter((item) => item !== id))
-                }
-              />
-            )}
-
-            {session?.canManage && (
-              <section className="mt-3 rounded-[26px] border border-white bg-white/90 p-4 shadow-[0_20px_50px_-44px_rgba(15,23,42,0.4)]">
-                <h2 className="text-[13px] font-extrabold text-slate-800">การแจ้งเตือนผ่าน Telegram</h2>
-                <p className="mt-1 text-[11px] font-medium text-slate-400">
-                  เก็บการเข้าสู่ระบบด้วย LINE ไว้เหมือนเดิม แต่ส่งข้อความหลังบ้าน (สรุปประจำวัน/แจ้งเตือนข้อผิดพลาด) ไปยัง Telegram ได้
-                </p>
-                <label className="mt-3 flex items-center gap-2 text-[12px] font-semibold text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={telegramEnabled}
-                    onChange={(event) => setTelegramEnabled(event.target.checked)}
-                    className="size-4"
-                  />
-                  เปิดใช้งาน Telegram
-                </label>
-                <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                  <label className="block">
-                    <span className="text-[11px] font-bold text-slate-500">Chat ID</span>
-                    <input
-                      value={telegramChatId}
-                      onChange={(event) => setTelegramChatId(event.target.value)}
-                      placeholder="-1001234567890"
-                      className="mt-1 h-9 w-full rounded-xl border border-slate-200 px-3 text-[12px]"
-                    />
-                  </label>
-                  <label className="block">
-                    <span className="text-[11px] font-bold text-slate-500">
-                      Bot token {telegramHasToken ? '(มีอยู่แล้ว)' : ''}
-                    </span>
-                    <input
-                      type="password"
-                      value={telegramBotToken}
-                      onChange={(event) => setTelegramBotToken(event.target.value)}
-                      placeholder={telegramHasToken ? 'เว้นว่างเพื่อเก็บค่าเดิม' : '123456:ABC...'}
-                      className="mt-1 h-9 w-full rounded-xl border border-slate-200 px-3 text-[12px]"
-                    />
-                  </label>
-                </div>
-                {telegramMessage && (
-                  <p className="mt-2 text-[11.5px] font-semibold text-emerald-600">{telegramMessage}</p>
-                )}
-                <div className="mt-3 flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    disabled={savingTelegram}
-                    onClick={() => void saveTelegram()}
-                    className="h-9 rounded-xl bg-[#06C755] px-3 text-[11.5px] font-bold text-white transition hover:bg-[#05b34c] disabled:opacity-60"
-                  >
-                    {savingTelegram ? 'กำลังบันทึก…' : 'บันทึก'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void testTelegram()}
-                    className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-[11.5px] font-bold text-slate-700 transition hover:bg-slate-50"
-                  >
-                    ทดสอบส่งข้อความ
-                  </button>
-                  <button
-                    type="button"
-                    disabled={connectingWebhook}
-                    onClick={() => void connectWebhook()}
-                    className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-[11.5px] font-bold text-slate-700 transition hover:bg-slate-50 disabled:opacity-60"
-                  >
-                    {connectingWebhook ? 'กำลังเชื่อมต่อ…' : 'ทำให้เป็นบอท (Webhook)'}
-                  </button>
-                </div>
-                {webhookMessage && (
-                  <p className="mt-2 text-[11.5px] font-semibold text-emerald-600">{webhookMessage}</p>
-                )}
-              </section>
-            )}
-
-            {session?.canManage && (
-              <section className="mt-3 rounded-[26px] border border-white bg-white/90 p-4 shadow-[0_20px_50px_-44px_rgba(15,23,42,0.4)]">
-                <h2 className="text-[13px] font-extrabold text-slate-800">LINE Messaging API</h2>
-                <p className="mt-1 text-[11px] font-medium text-slate-400">
-                  ใช้ส่งการแจ้งเตือนผ่าน LINE (สรุปรายวัน, การอนุมัติคำขอ, แจ้งเตือนข้อผิดพลาด)
-                </p>
-                <label className="mt-3 flex items-center gap-2 text-[12px] font-semibold text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={lineEnabled}
-                    onChange={(event) => setLineEnabled(event.target.checked)}
-                    className="size-4"
-                  />
-                  เปิดใช้งาน LINE API
-                </label>
-                <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                  <label className="block sm:col-span-2">
-                    <span className="text-[11px] font-bold text-slate-500">
-                      Channel access token {lineHasToken ? '(มีอยู่แล้ว)' : ''}
-                    </span>
-                    <input
-                      type="password"
-                      value={lineToken}
-                      onChange={(event) => setLineToken(event.target.value)}
-                      placeholder={lineHasToken ? 'เว้นว่างเพื่อเก็บค่าเดิม' : 'Channel access token'}
-                      className="mt-1 h-9 w-full rounded-xl border border-slate-200 px-3 text-[12px]"
-                    />
-                  </label>
-                </div>
-                {lineMessage && (
-                  <p className="mt-2 text-[11.5px] font-semibold text-emerald-600">{lineMessage}</p>
-                )}
-                <div className="mt-3 flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    disabled={savingLine}
-                    onClick={() => void saveLine()}
-                    className="h-9 rounded-xl bg-[#06C755] px-3 text-[11.5px] font-bold text-white transition hover:bg-[#05b34c] disabled:opacity-60"
-                  >
-                    {savingLine ? 'กำลังบันทึก…' : 'บันทึก'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void testLine()}
-                    className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-[11.5px] font-bold text-slate-700 transition hover:bg-slate-50"
-                  >
-                    ทดสอบส่งข้อความ
-                  </button>
-                </div>
-              </section>
-            )}
-
-            <section className="mt-3 overflow-hidden rounded-[26px] border border-white bg-white/90 shadow-[0_24px_55px_-46px_rgba(15,23,42,0.45)]">
+                        <section className="mt-3 overflow-hidden rounded-[26px] border border-white bg-white/90 shadow-[0_24px_55px_-46px_rgba(15,23,42,0.45)]">
               <div
                 className={`grid ${COLUMNS} items-center gap-2 bg-slate-50/80 px-4 py-2.5 text-[10px] font-bold uppercase tracking-wide text-slate-400`}
               >
@@ -2498,31 +2139,39 @@ export function ManagerApp() {
             <section className="mt-3 rounded-[26px] border border-white bg-white/90 p-4 shadow-[0_20px_50px_-44px_rgba(15,23,42,0.4)]">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-[13px] font-extrabold text-slate-800">เวลาเข้า-ออกของแต่ละกะ</h2>
-                <button
-                  type="button"
-                  disabled={savingShifts}
-                  onClick={async () => {
-                    setSavingShifts(true)
-                    setError(null)
-                    try {
-                      await saveShiftConfigs(token, shiftConfigs)
-                    } catch (caught) {
-                      setError(messageOf(caught))
-                    } finally {
-                      setSavingShifts(false)
-                    }
-                  }}
-                  className="rounded-xl bg-[#06C755] px-3 py-1.5 text-[11px] font-bold text-white transition hover:bg-[#05b34c] disabled:opacity-60"
-                >
-                  {savingShifts ? 'กำลังบันทึก…' : 'บันทึก'}
-                </button>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={savingShifts}
+                    onClick={async () => {
+                      setSavingShifts(true)
+                      setError(null)
+                      try {
+                        await saveShiftConfigs(token, shiftConfigs)
+                      } catch (caught) {
+                        setError(messageOf(caught))
+                      } finally {
+                        setSavingShifts(false)
+                      }
+                    }}
+                    className="rounded-xl bg-[#06C755] px-3 py-1.5 text-[11px] font-bold text-white transition hover:bg-[#05b34c] disabled:opacity-60"
+                  >
+                    {savingShifts ? 'กำลังบันทึก…' : 'บันทึก'}
+                  </button>
+                </div>
               </div>
               <div className="mt-3 space-y-2">
                 {shiftConfigs.map((shift, index) => (
-                  <div key={shift.key} className="grid grid-cols-1 gap-2 rounded-xl border border-slate-100 bg-slate-50 p-3 sm:grid-cols-4">
-                    <div className="text-[12px] font-bold text-slate-700">
-                      {SHIFT_LABELS[shift.key] ?? shift.key}
-                    </div>
+                  <div key={shift.key} className="grid grid-cols-1 gap-2 rounded-xl border border-slate-100 bg-slate-50 p-3 sm:grid-cols-5">
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[10px] font-bold text-slate-400">รหัสกะ</span>
+                      <input
+                        type="text"
+                        value={shift.key}
+                        readOnly
+                        className="h-9 rounded-lg border border-slate-200 bg-slate-100 px-2 text-[12px] font-semibold text-slate-700 outline-none"
+                      />
+                    </label>
                     <label className="flex flex-col gap-1">
                       <span className="text-[10px] font-bold text-slate-400">เวลาเข้า</span>
                       <input
@@ -2562,10 +2211,49 @@ export function ManagerApp() {
                       />
                       <span className="text-[11px] font-semibold text-slate-600">หยุดวันพระ</span>
                     </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!window.confirm('ยืนยันลบกะนี้?')) return
+                        setShiftConfigs((prev) => prev.filter((_, i) => i !== index))
+                      }}
+                      className="h-9 rounded-lg border border-rose-200 bg-white px-2 text-[11px] font-bold text-rose-600 transition hover:bg-rose-50"
+                    >
+                      ลบ
+                    </button>
                   </div>
                 ))}
               </div>
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={newShiftKey}
+                  onChange={(e) => { setNewShiftKey(e.target.value); setNewShiftError(null) }}
+                  placeholder="รหัสกะใหม่"
+                  className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-[12px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const key = newShiftKey.trim()
+                    if (!key) { setNewShiftError('กรุณากรอกรหัสกะ'); return }
+                    if (!/^[a-zA-Z0-9_]+$/.test(key)) { setNewShiftError('ใช้ได้เฉพาะ a-z, 0-9, _'); return }
+                    if (shiftConfigs.some((s) => s.key === key)) { setNewShiftError('รหัสกะซ้ำ'); return }
+                    setShiftConfigs((prev) => [...prev, { key, start: '09:00', late: 10, forcedOut: null, offOnHoly: false }])
+                    setNewShiftKey('')
+                    setNewShiftError(null)
+                  }}
+                  className="rounded-xl bg-[#06C755] px-3 py-1.5 text-[11px] font-bold text-white transition hover:bg-[#05b34c]"
+                >
+                  + เพิ่มกะ
+                </button>
+                {newShiftError && (
+                  <span className="text-[11px] font-semibold text-rose-600">{newShiftError}</span>
+                )}
+              </div>
             </section>
+
+            <AnalyticsSection report={report} monthly={monthlySummary} />
 
             <HolidaysSection
               holidays={holidays}
@@ -2870,49 +2558,6 @@ export function ManagerApp() {
           </>
         )}
       </div>
-    <section className="mt-4 rounded-[24px] border border-white bg-white/85 p-3.5 shadow-[0_20px_50px_-44px_rgba(15,23,42,0.4)] backdrop-blur-xl">
-      <div className="flex flex-wrap items-end gap-3">
-        <label className="flex flex-col gap-1">
-          <span className="text-[10.5px] font-bold text-slate-400">เดือนแนวโน้ม</span>
-          <input
-            type="month"
-            value={trendMonth}
-            onChange={(event) => setTrendMonth(event.target.value)}
-            className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-[12.5px] font-semibold text-slate-700 outline-none focus:border-[#06C755]"
-          />
-        </label>
-        <button
-          type="button"
-          onClick={() => void loadTrends()}
-          disabled={loadingTrends}
-          className="inline-flex h-10 items-center justify-center rounded-xl bg-[#06C755] px-3 text-[12px] font-bold text-white transition hover:bg-[#05b34c] disabled:opacity-60"
-        >
-          {loadingTrends ? 'กำลังโหลด…' : 'โหลดแนวโน้ม'}
-        </button>
-      </div>
-      {trendDays.length > 0 && (
-        <div className="mt-4 overflow-x-auto">
-          <div className="flex items-end gap-1" style={{ minWidth: trendDays.length * 28 }}>
-            {trendDays.map((day) => {
-              const max = Math.max(1, ...trendDays.map((item) => item.checkIns))
-              const height = Math.max(4, Math.round((day.checkIns / max) * 80))
-              return (
-                <div key={day.day} className="flex w-6 flex-col items-center gap-1">
-                  <div
-                    className="w-4 rounded-t bg-[#06C755]"
-                    style={{ height }}
-                    title={`${day.day}: เข้า ${day.checkIns}, ออก ${day.checkOuts}`}
-                  />
-                  <span className="text-[8px] font-semibold text-slate-400">
-                    {Number(day.day.slice(8))}
-                  </span>
-                </div>
-              )
-            })}
-          </div>
-        </div>
-      )}
-    </section>
 
     {showQr && (
       <QrPanel

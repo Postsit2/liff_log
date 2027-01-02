@@ -154,8 +154,29 @@ const schema = [
     lat REAL NOT NULL,
     lon REAL NOT NULL,
     radius INTEGER NOT NULL DEFAULT 100,
+    kiosk INTEGER NOT NULL DEFAULT 0,
+    refresh_seconds INTEGER NOT NULL DEFAULT 2,
     created_at INTEGER NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS roster (
+    date TEXT NOT NULL,
+    owner_sub TEXT NOT NULL,
+    shift TEXT NOT NULL,
+    PRIMARY KEY (date, owner_sub)
+  )`,
+  `CREATE TABLE IF NOT EXISTS shift_swaps (
+    id TEXT PRIMARY KEY,
+    date TEXT NOT NULL,
+    requester_sub TEXT NOT NULL,
+    target_sub TEXT NOT NULL,
+    reason TEXT,
+    status TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    decided_by TEXT,
+    decided_at INTEGER,
+    decision_note TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS shift_swaps_status ON shift_swaps(status, created_at)`,
   `CREATE TABLE IF NOT EXISTS backups (
     id TEXT PRIMARY KEY,
     created_at INTEGER NOT NULL,
@@ -190,6 +211,8 @@ export function ensureSchema(db: D1Database): Promise<void> {
         'ALTER TABLE attendance ADD COLUMN device_id TEXT',
         'ALTER TABLE attendance ADD COLUMN lat REAL',
         'ALTER TABLE attendance ADD COLUMN lon REAL',
+        'ALTER TABLE branches ADD COLUMN kiosk INTEGER NOT NULL DEFAULT 0',
+        'ALTER TABLE branches ADD COLUMN refresh_seconds INTEGER NOT NULL DEFAULT 2',
       ]
       for (const sql of alters) {
         try {
@@ -429,13 +452,13 @@ export async function getRecentAudit(
 ): Promise<AuditEntry[]> {
   const result = await db
     .prepare(
-      'SELECT id, actor_sub, action, detail, at FROM audit_log ORDER BY at DESC LIMIT ?',
+      'SELECT a.id, COALESCE(e.name, a.actor_sub) AS actor, a.action, a.detail, a.at FROM audit_log a LEFT JOIN employees e ON e.owner_sub = a.actor_sub ORDER BY a.at DESC LIMIT ?',
     )
     .bind(limit)
-    .all<{ id: string; actor_sub: string; action: string; detail: string | null; at: number }>()
+    .all<{ id: string; actor: string; action: string; detail: string | null; at: number }>()
   return result.results.map((row) => ({
     id: row.id,
-    actor: row.actor_sub,
+    actor: row.actor,
     action: row.action,
     detail: row.detail,
     at: row.at,

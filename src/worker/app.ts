@@ -766,25 +766,6 @@ export function createApp(authenticate: Authenticate = currentUser) {
       )
     }
   })
-  app.get('/api/debug', async (c) => {
-    let workStart: string | null = null
-    if (c.env.DB) {
-      try {
-        await ensureSchema(c.env.DB)
-        workStart = await getSetting(c.env.DB, 'work_start')
-      } catch {
-        workStart = null
-      }
-    }
-    return c.json({
-      mode: identityMode(c.req.raw, c.env),
-      database: Boolean(c.env.DB),
-      channels: channelIds(c.env),
-      channelCount: channelIds(c.env).length,
-      managerCount: managerIds(c.env).length,
-      workStart: workStart ?? c.env.WORK_START_TIME ?? '09:00',
-    })
-  })
   app.use('/api/*', async (c, next) => {
     c.header('Cache-Control', 'private, no-store')
     await next()
@@ -802,7 +783,6 @@ export function createApp(authenticate: Authenticate = currentUser) {
     let manage = false
     let viewTeam = false
     let dashboard = false
-    let dbShift: string | null = null
     if (user?.id === 'Uc44608914d67ace8f07dd7e678efcfcd') {
       manage = true
       viewTeam = true
@@ -814,11 +794,6 @@ export function createApp(authenticate: Authenticate = currentUser) {
         if (!viewTeam) manage = await isManagerOrOwner(c.req.raw, user, c.env, c.env.DB)
         if (!viewTeam) viewTeam = await canViewTeam(c.req.raw, user, c.env, c.env.DB)
         dashboard = await isDashboardOrOwner(c.req.raw, user, c.env, c.env.DB)
-        const row = await c.env.DB
-          .prepare('SELECT shift FROM employees WHERE owner_sub = ?')
-          .bind(user.id)
-          .first<{ shift: string | null }>()
-        dbShift = row?.shift ?? null
       } catch {
         if (user?.id !== 'Uc44608914d67ace8f07dd7e678efcfcd') {
           manage = false
@@ -838,12 +813,6 @@ export function createApp(authenticate: Authenticate = currentUser) {
       canManage: manage,
       canViewTeam: viewTeam,
       canDashboard: dashboard,
-      debug: {
-        managerIdsCount: managerIds(c.env).length,
-        isInManagerList: user ? managerIds(c.env).includes(user.id) : false,
-        dbShift,
-        ownerFallback: user?.id === 'Uc44608914d67ace8f07dd7e678efcfcd',
-      },
     })
   })
 
@@ -899,6 +868,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
     }))
     const todayKey = dayKeyOf(Date.now())
     const today = days.find((entry) => entry.day === todayKey) ?? emptyDay(todayKey)
+    const rosterRow = await db.prepare('SELECT shift FROM roster WHERE date = ? AND owner_sub = ?').bind(todayKey, user.id).first<{ shift: string }>()
     const qr = await readQrSettings(db)
     const announcements = await readAnnouncements(db)
     const acked = await ackedAnnouncementIds(db, user.id)
@@ -934,6 +904,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
         acked: acked.has(`${item.id}:${item.updatedAt}`),
       })),
       lockedMonths,
+      rosterShift: (rosterRow?.shift as ShiftKey | null) ?? null,
     }
   }
 
@@ -1029,6 +1000,12 @@ export function createApp(authenticate: Authenticate = currentUser) {
     if (await monthIsLocked(db, monthKeyOf(Date.now())))
       return c.json({ error: 'เดือนนี้ถูกล็อกแล้ว ไม่สามารถลงเวลาได้' }, 423)
 
+    const anomalyTravelSpeedKmh = Number(await getSetting(db, 'anomaly_travel_speed_kmh')) || 300
+    const anomalySharedDeviceWindowMs =
+      Number(await getSetting(db, 'anomaly_shared_device_window_ms')) || 5 * 60 * 1000
+    const anomalyDuplicateWindowMs =
+      Number(await getSetting(db, 'anomaly_duplicate_window_ms')) || 60_000
+
     let selectedBranchId: string | null = null
     // Geofence check against all configured branches (or the single office).
     if (parsed.kind === 'in') {
@@ -1089,7 +1066,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
         ) {
           const km = haversine(lastGeo.lat, lastGeo.lon, parsed.lat, parsed.lon) / 1000
           const hours = Math.max(0.001, (Date.now() - lastGeo.at) / 3600000)
-          if (km / hours > 300) {
+          if (km / hours > anomalyTravelSpeedKmh) {
             await insertAudit(db, user.id, 'suspicious_travel', `${km.toFixed(1)}km in ${hours.toFixed(2)}h`)
             return c.json({ error: 'ตรวจพบการเดินทางที่เป็นไปไม่ได้ กรุณาติดต่อผู้จัดการ' }, 403)
           }
@@ -1100,7 +1077,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
             .prepare(
               'SELECT owner_sub FROM attendance WHERE device_id = ? AND owner_sub != ? AND at >= ?',
             )
-            .bind(parsed.deviceId, user.id, Date.now() - 5 * 60 * 1000)
+            .bind(parsed.deviceId, user.id, Date.now() - anomalySharedDeviceWindowMs)
             .first<{ owner_sub: string }>()
           if (recent) {
             await insertAudit(db, user.id, 'shared_device', parsed.deviceId)
@@ -1131,7 +1108,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
       if (previousPunch.at > Date.now()) {
         return c.json({ error: 'เวลาของเครื่องไม่ถูกต้อง กรุณาลองใหม่' }, 400)
       }
-      if (previousPunch.kind === parsed.kind && Date.now() - previousPunch.at < 60_000) {
+      if (previousPunch.kind === parsed.kind && Date.now() - previousPunch.at < anomalyDuplicateWindowMs) {
         await insertAudit(db, user.id, 'duplicate_punch', `${previousPunch.kind} within ${Date.now() - previousPunch.at}ms`)
         return c.json({ error: 'ลงเวลาซ้ำเร็วเกินไป กรุณารอสักครู่' }, 409)
       }
@@ -2226,9 +2203,9 @@ export function createApp(authenticate: Authenticate = currentUser) {
       statements.push(
         db
           .prepare(
-            'INSERT INTO branches (id, name, lat, lon, radius, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+            'INSERT INTO branches (id, name, lat, lon, radius, kiosk, refresh_seconds, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
           )
-          .bind(r.id, r.name, r.lat, r.lon, r.radius ?? 100, r.created_at ?? Date.now()),
+          .bind(r.id, r.name, r.lat, r.lon, r.radius ?? 100, r.kiosk ?? 0, r.refresh_seconds ?? 2, r.created_at ?? Date.now()),
       )
     }
     for (const r of settingsRows) {
@@ -2311,6 +2288,200 @@ export function createApp(authenticate: Authenticate = currentUser) {
 
   /* --------------------------- Branches (manager) --------------------------- */
 
+  app.get('/api/team/available-months', async (c) => {
+    const denied = await guard(c, authenticate, 'dashboard')
+    if (denied) return denied
+    if (!(await isManagerOrOwner(c.req.raw, c.get('user'), c.env, c.get('db')))) return c.json({ error: 'forbidden' }, 403)
+    const db = c.get('db')
+    await ensureSchema(db)
+    const rows = await db
+      .prepare("SELECT DISTINCT substr(day, 1, 7) AS month FROM attendance ORDER BY month DESC")
+      .all<{ month: string }>()
+    const lockedRaw = await getSetting(db, LOCKED_MONTHS_KEY)
+    let locked: string[] = []
+    if (lockedRaw) {
+      try { locked = JSON.parse(lockedRaw) } catch { locked = [] }
+    }
+    const months = (rows.results ?? []).map((r) => r.month).filter((m) => !locked.includes(m))
+    return c.json({ months })
+  })
+
+  app.get('/api/team/roster', async (c) => {
+    const denied = await guard(c, authenticate, 'dashboard')
+    if (denied) return denied
+    if (!(await isManagerOrOwner(c.req.raw, c.get('user'), c.env, c.get('db')))) return c.json({ error: 'forbidden' }, 403)
+    const db = c.get('db')
+    await ensureSchema(db)
+    const month = c.req.query('month') || ''
+    const where = month ? 'WHERE substr(date,1,7) = ?' : ''
+    const binds = month ? [month] : []
+    const rows = await db.prepare(`SELECT date, owner_sub, shift FROM roster ${where}`).bind(...binds).all<{ date: string; owner_sub: string; shift: string }>()
+    return c.json({ items: rows.results ?? [] })
+  })
+
+  app.post('/api/team/roster', async (c) => {
+    const denied = await guard(c, authenticate, 'dashboard')
+    if (denied) return denied
+    if (!(await isManagerOrOwner(c.req.raw, c.get('user'), c.env, c.get('db')))) return c.json({ error: 'forbidden' }, 403)
+    const db = c.get('db')
+    await ensureSchema(db)
+    const body = await c.req.json().catch(() => null) as { date?: string; ownerSub?: string; shift?: string } | null
+    const date = body?.date?.trim() ?? ''
+    const ownerSub = body?.ownerSub?.trim() ?? ''
+    const shift = body?.shift?.trim() ?? ''
+    if (!date || !ownerSub || !shift) return c.json({ error: 'missing fields' }, 400)
+    await db.prepare('INSERT INTO roster (date, owner_sub, shift) VALUES (?,?,?) ON CONFLICT(date, owner_sub) DO UPDATE SET shift = excluded.shift').bind(date, ownerSub, shift).run()
+    return c.json({ ok: true })
+  })
+
+  app.delete('/api/team/roster', async (c) => {
+    const denied = await guard(c, authenticate, 'dashboard')
+    if (denied) return denied
+    if (!(await isManagerOrOwner(c.req.raw, c.get('user'), c.env, c.get('db')))) return c.json({ error: 'forbidden' }, 403)
+    const db = c.get('db')
+    await ensureSchema(db)
+    const body = await c.req.json().catch(() => null) as { date?: string; ownerSub?: string } | null
+    const date = body?.date?.trim() ?? ''
+    const ownerSub = body?.ownerSub?.trim() ?? ''
+    if (!date || !ownerSub) return c.json({ error: 'missing fields' }, 400)
+    await db.prepare('DELETE FROM roster WHERE date = ? AND owner_sub = ?').bind(date, ownerSub).run()
+    return c.json({ ok: true })
+  })
+
+  /* --------------------------- shift swap requests --------------------------- */
+
+  app.get('/api/team/shift-swaps', async (c) => {
+    const denied = await guard(c, authenticate, 'auth')
+    if (denied) return denied
+    const db = c.get('db')
+    await ensureSchema(db)
+    const user = c.get('user')
+    const status = c.req.query('status') || ''
+    const manager = await isManagerOrOwner(c.req.raw, user, c.env, db)
+    let sql = 'SELECT id, date, requester_sub, target_sub, reason, status, created_at, decided_by, decided_at, decision_note FROM shift_swaps'
+    const binds: unknown[] = []
+    const conditions: string[] = []
+    if (!manager) {
+      conditions.push('(requester_sub = ? OR target_sub = ?)')
+      binds.push(user.id, user.id)
+    }
+    if (status) {
+      conditions.push('status = ?')
+      binds.push(status)
+    }
+    if (conditions.length) sql += ' WHERE ' + conditions.join(' AND ')
+    sql += ' ORDER BY created_at DESC'
+    const rows = await db.prepare(sql).bind(...binds).all<{
+      id: string; date: string; requester_sub: string; target_sub: string; reason: string | null; status: string; created_at: number; decided_by: string | null; decided_at: number | null; decision_note: string | null
+    }>()
+    return c.json({ items: rows.results ?? [] })
+  })
+
+  app.post('/api/team/shift-swaps', async (c) => {
+    const denied = await guard(c, authenticate, 'auth')
+    if (denied) return denied
+    const db = c.get('db')
+    await ensureSchema(db)
+    const user = c.get('user')
+    const body = await c.req.json().catch(() => null) as { date?: string; targetSub?: string; reason?: string } | null
+    const date = body?.date?.trim() ?? ''
+    const targetSub = body?.targetSub?.trim() ?? ''
+    const reason = body?.reason?.trim() ?? ''
+    if (!date || !targetSub) return c.json({ error: 'missing fields' }, 400)
+    if (targetSub === user.id) return c.json({ error: 'cannot swap with yourself' }, 400)
+    const id = crypto.randomUUID()
+    await db.prepare('INSERT INTO shift_swaps (id, date, requester_sub, target_sub, reason, status, created_at) VALUES (?,?,?,?,?,?,?)').bind(id, date, user.id, targetSub, reason || null, 'pending', Date.now()).run()
+    await sendLinePush(c.env, targetSub, `คำขอสลับกะ: ${user.id} ขอสลับกะวันที่ ${date}${reason ? ` (${reason})` : ''}`)
+    return c.json({ ok: true, id })
+  })
+
+  app.post('/api/team/shift-swaps/:id/decide', async (c) => {
+    const denied = await guard(c, authenticate, 'dashboard')
+    if (denied) return denied
+    if (!(await isManagerOrOwner(c.req.raw, c.get('user'), c.env, c.get('db')))) return c.json({ error: 'forbidden' }, 403)
+    const db = c.get('db')
+    await ensureSchema(db)
+    const user = c.get('user')
+    const id = c.req.param('id')
+    const body = await c.req.json().catch(() => null) as { approve?: boolean; note?: string } | null
+    const approve = Boolean(body?.approve)
+    const note = body?.note?.trim() ?? ''
+    const row = await db.prepare('SELECT id, date, requester_sub, target_sub, status FROM shift_swaps WHERE id = ?').bind(id).first<{ id: string; date: string; requester_sub: string; target_sub: string; status: string }>()
+    if (!row) return c.json({ error: 'not found' }, 404)
+    if (row.status !== 'pending') return c.json({ error: 'already decided' }, 400)
+    const newStatus = approve ? 'approved' : 'rejected'
+    await db.prepare('UPDATE shift_swaps SET status = ?, decided_by = ?, decided_at = ?, decision_note = ? WHERE id = ?').bind(newStatus, user.id, Date.now(), note || null, id).run()
+    const decisionText = approve ? 'อนุมัติ' : 'ปฏิเสธ'
+    await sendLinePush(c.env, row.requester_sub, `คำขอสลับกะวันที่ ${row.date}: ${decisionText}${note ? ` (${note})` : ''}`)
+    if (approve) {
+      // Swap roster entries for that date if both exist.
+      const reqRow = await db.prepare('SELECT shift FROM roster WHERE date = ? AND owner_sub = ?').bind(row.date, row.requester_sub).first<{ shift: string }>()
+      const tgtRow = await db.prepare('SELECT shift FROM roster WHERE date = ? AND owner_sub = ?').bind(row.date, row.target_sub).first<{ shift: string }>()
+      if (reqRow && tgtRow) {
+        await db.prepare('UPDATE roster SET shift = ? WHERE date = ? AND owner_sub = ?').bind(tgtRow.shift, row.date, row.requester_sub).run()
+        await db.prepare('UPDATE roster SET shift = ? WHERE date = ? AND owner_sub = ?').bind(reqRow.shift, row.date, row.target_sub).run()
+      } else if (reqRow && !tgtRow) {
+        await db.prepare('DELETE FROM roster WHERE date = ? AND owner_sub = ?').bind(row.date, row.requester_sub).run()
+        await db.prepare('INSERT INTO roster (date, owner_sub, shift) VALUES (?,?,?)').bind(row.date, row.target_sub, reqRow.shift).run()
+      } else if (!reqRow && tgtRow) {
+        await db.prepare('DELETE FROM roster WHERE date = ? AND owner_sub = ?').bind(row.date, row.target_sub).run()
+        await db.prepare('INSERT INTO roster (date, owner_sub, shift) VALUES (?,?,?)').bind(row.date, row.requester_sub, tgtRow.shift).run()
+      }
+    }
+    return c.json({ ok: true })
+  })
+
+  app.get('/api/team/gps-summary', async (c) => {
+    const denied = await guard(c, authenticate, 'dashboard')
+    if (denied) return denied
+    if (!(await isManagerOrOwner(c.req.raw, c.get('user'), c.env, c.get('db')))) return c.json({ error: 'forbidden' }, 403)
+    const db = c.get('db')
+    await ensureSchema(db)
+    const branches = await db.prepare('SELECT id, name, lat, lon, radius FROM branches').all<{ id: string; name: string; lat: number; lon: number; radius: number }>()
+    const out = []
+    for (const b of branches.results ?? []) {
+      const agg = await db.prepare('SELECT COUNT(*) AS n, AVG(lat) AS avgLat, AVG(lon) AS avgLon FROM attendance WHERE branch_id = ? AND lat IS NOT NULL AND lon IS NOT NULL').bind(b.id).first<{ n: number; avgLat: number | null; avgLon: number | null }>()
+      let avgDist = null
+      if (agg && agg.avgLat !== null && agg.avgLon !== null) {
+        const R = 6371000
+        const toRad = Math.PI / 180
+        const dLat = (b.lat - agg.avgLat) * toRad
+        const dLon = (b.lon - agg.avgLon) * toRad
+        const a = Math.sin(dLat / 2) ** 2 + Math.cos(agg.avgLat * toRad) * Math.cos(b.lat * toRad) * Math.sin(dLon / 2) ** 2
+        avgDist = Math.round(2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)))
+      }
+      out.push({ id: b.id, name: b.name, radius: b.radius, punches: agg?.n ?? 0, avgDistance: avgDist })
+    }
+    return c.json({ items: out })
+  })
+
+  app.post('/api/team/attendance/cleanup', async (c) => {
+    const denied = await guard(c, authenticate, 'dashboard')
+    if (denied) return denied
+    if (!(await isManagerOrOwner(c.req.raw, c.get('user'), c.env, c.get('db')))) return c.json({ error: 'forbidden' }, 403)
+    const body = await c.req.json().catch(() => ({})) as { months?: number }
+    const months = Math.max(1, Math.min(60, Number(body.months ?? 12)))
+    const cutoff = new Date()
+    cutoff.setMonth(cutoff.getMonth() - months)
+    const cutoffKey = `${cutoff.getFullYear()}-${String(cutoff.getMonth() + 1).padStart(2, '0')}`
+    const db = c.get('db')
+    await ensureSchema(db)
+    const res = await db.prepare('DELETE FROM attendance WHERE day < ?').bind(cutoffKey).run()
+    await insertAudit(db, c.get('user').id, 'data_cleanup', `months=${months} cutoff=${cutoffKey}`)
+    return c.json({ ok: true, deleted: res.meta?.changes ?? 0, cutoff: cutoffKey })
+  })
+
+  app.get('/api/attendance/history', async (c) => {
+    const denied = await guard(c, authenticate, 'auth')
+    if (denied) return denied
+    const user = c.get('user')
+    const month = c.req.query('month') || new Date().toISOString().slice(0, 7)
+    const db = c.get('db')
+    await ensureSchema(db)
+    const rows = await db.prepare('SELECT id, kind, at, day FROM attendance WHERE owner_sub = ? AND substr(day,1,7) = ? ORDER BY at DESC LIMIT 200').bind(user.id, month).all<{ id: string; kind: string; at: number; day: string }>()
+    return c.json({ items: rows.results ?? [] })
+  })
+
   app.get('/api/team/branches', async (c) => {
     const denied = await guard(c, authenticate, 'dashboard')
     if (denied) return denied
@@ -2318,8 +2489,8 @@ export function createApp(authenticate: Authenticate = currentUser) {
     const db = c.get('db')
     await ensureSchema(db)
     const rows = await db
-      .prepare('SELECT id, name, lat, lon, radius, created_at FROM branches ORDER BY name')
-      .all<{ id: string; name: string; lat: number; lon: number; radius: number; created_at: number }>()
+      .prepare('SELECT id, name, lat, lon, radius, kiosk, refresh_seconds, created_at FROM branches ORDER BY name')
+      .all<{ id: string; name: string; lat: number; lon: number; radius: number; kiosk: number; refresh_seconds: number; created_at: number }>()
     return c.json({ branches: rows.results })
   })
 
@@ -2334,7 +2505,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
     const db = c.get('db')
     await ensureSchema(db)
     if (Array.isArray(record.branches)) {
-      const branches: { id: string; name: string; lat: number; lon: number; radius: number }[] = []
+      const branches: { id: string; name: string; lat: number; lon: number; radius: number; kiosk: number; refreshSeconds: number }[] = []
       for (const entry of record.branches) {
         if (!entry || typeof entry !== 'object' || Array.isArray(entry))
           return c.json({ error: 'ข้อมูลสาขาไม่ถูกต้อง' }, 400)
@@ -2346,23 +2517,29 @@ export function createApp(authenticate: Authenticate = currentUser) {
         if (typeof item.lon !== 'number' || !Number.isFinite(item.lon))
           return c.json({ error: 'พิกัดไม่ถูกต้อง' }, 400)
         const radius = typeof item.radius === 'number' ? item.radius : 100
-        if (!Number.isFinite(radius) || radius < 0)
+        if (!Number.isFinite(radius) || radius <= 0)
           return c.json({ error: 'รัศมีไม่ถูกต้อง' }, 400)
+        const kiosk = item.kiosk === true || item.kiosk === 1 ? 1 : 0
+        if (typeof item.refreshSeconds === 'number' && (!Number.isFinite(item.refreshSeconds) || item.refreshSeconds <= 0))
+          return c.json({ error: 'อัตราการรีเฟรชไม่ถูกต้อง' }, 400)
+        const refreshSeconds = typeof item.refreshSeconds === 'number' ? item.refreshSeconds : 2
         branches.push({
           id: typeof item.id === 'string' && item.id ? item.id : crypto.randomUUID(),
           name: item.name.trim(),
           lat: item.lat,
           lon: item.lon,
           radius,
+          kiosk,
+          refreshSeconds,
         })
       }
       await db.prepare('DELETE FROM branches').run()
       for (const branch of branches) {
         await db
           .prepare(
-            'INSERT INTO branches (id, name, lat, lon, radius, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+            'INSERT INTO branches (id, name, lat, lon, radius, kiosk, refresh_seconds, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
           )
-          .bind(branch.id, branch.name, branch.lat, branch.lon, branch.radius, Date.now())
+          .bind(branch.id, branch.name, branch.lat, branch.lon, branch.radius, branch.kiosk, branch.refreshSeconds, Date.now())
           .run()
       }
       await insertAudit(db, c.get('user').id, 'branches_changed', String(branches.length))
@@ -2471,6 +2648,50 @@ export function createApp(authenticate: Authenticate = currentUser) {
     return c.json({ month, days })
   })
 
+  /* --------------------------- Monthly summary (manager analytics) ---------- */
+
+  app.get('/api/team/monthly-summary', async (c) => {
+    const denied = await guard(c, authenticate, 'auth')
+    if (denied) return denied
+    if (!(await isManagerOrOwner(c.req.raw, c.get('user'), c.env, c.get('db')))) return c.json({ error: 'forbidden' }, 403)
+    const db = c.get('db')
+    await ensureSchema(db)
+    const monthsParam = Number(c.req.query('months') || '6')
+    const count = Math.min(12, Math.max(1, Number.isFinite(monthsParam) ? monthsParam : 6))
+    const now = new Date()
+    const bangkok = new Date(now.getTime() + 7 * 60 * 60 * 1000)
+    const y = bangkok.getUTCFullYear()
+    const m = bangkok.getUTCMonth()
+    const monthList: string[] = []
+    for (let i = count - 1; i >= 0; i--) {
+      const total = y * 12 + m - i
+      const yy = Math.floor(total / 12)
+      const mm = ((total % 12) + 12) % 12
+      monthList.push(`${yy}-${String(mm + 1).padStart(2, '0')}`)
+    }
+    const items = []
+    for (const month of monthList) {
+      const report = await buildTeamReport(db, c.env, `${month}-01`, month, identityMode(c.req.raw, c.env))
+      const presentDays = report.members.reduce(
+        (sum, member) => sum + (member.monthDays ?? []).filter((d) => d.inAt != null).length,
+        0,
+      )
+      const lateDays = report.members.reduce(
+        (sum, member) => sum + (member.monthDays ?? []).filter((d) => d.status === 'late').length,
+        0,
+      )
+      const lateRate = presentDays > 0 ? Math.round((lateDays / presentDays) * 100) : 0
+      items.push({
+        month,
+        otMinutes: report.totals.monthOtMinutes,
+        presentDays,
+        lateDays,
+        lateRate,
+      })
+    }
+    return c.json({ months: items })
+  })
+
   /* --------------------------- QR check-in (manager) ------------------------ */
 
   /** Records that the employee accepted the required announcements today. */
@@ -2567,8 +2788,8 @@ export function createApp(authenticate: Authenticate = currentUser) {
         const tokenData = await currentOrNewQrToken(db, 'qr-link')
         // Pick the branch shown on the QR display page.
         const branchRows = await db
-          .prepare('SELECT id, name, lat, lon, radius FROM branches ORDER BY name')
-          .all<{ id: string; name: string; lat: number; lon: number; radius: number }>()
+          .prepare('SELECT id, name, lat, lon, radius, kiosk, refresh_seconds FROM branches ORDER BY name')
+          .all<{ id: string; name: string; lat: number; lon: number; radius: number; kiosk: number; refresh_seconds: number }>()
         const branchParam = c.req.query('branch')?.trim() || ''
         const storedId = await getSetting(db, 'qr_branch_id')
         const candidateId = branchParam || storedId || ''
@@ -2585,7 +2806,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
           const lon = await getSetting(db, 'office_lon')
           const radius = await getSetting(db, 'office_radius')
           if (lat && lon && radius) {
-            branch = { id: 'default', name: 'ออฟฟิศ', lat: Number(lat), lon: Number(lon), radius: Number(radius) }
+            branch = { id: 'default', name: 'ออฟฟิศ', lat: Number(lat), lon: Number(lon), radius: Number(radius), kiosk: 0, refresh_seconds: 2 }
           }
         }
         return {
@@ -2641,8 +2862,9 @@ export function createApp(authenticate: Authenticate = currentUser) {
       cleaner: { start: '10:00', late: 10, forcedOut: '16:00', offOnHoly: true },
       manager: { start: '05:00', late: 60, forcedOut: '20:00', offOnHoly: true },
     }
-    const shifts = Object.keys(defaults).map((key) => {
-      const base = defaults[key]!
+    const allKeys = [...new Set([...Object.keys(defaults), ...Object.keys(overrides)])]
+    const shifts = allKeys.map((key) => {
+      const base = defaults[key] ?? { start: '09:00', late: 10, forcedOut: null, offOnHoly: false }
       const override = (overrides[key] ?? {}) as Record<string, unknown>
       return {
         key,
@@ -2668,14 +2890,16 @@ export function createApp(authenticate: Authenticate = currentUser) {
       return c.json({ error: 'ข้อมูลกะไม่ถูกต้อง' }, 400)
     const record = body as Record<string, unknown>
     if (!Array.isArray(record.shifts)) return c.json({ error: 'ข้อมูลกะไม่ถูกต้อง' }, 400)
-    const allowedKeys = new Set(['back', 'cashier_am', 'cashier_pm', 'cleaner', 'manager'])
     const shifts: Record<string, { start: string; late: number; forcedOut: string | null; offOnHoly: boolean }> = {}
+    const seen = new Set<string>()
     for (const item of record.shifts) {
       if (!item || typeof item !== 'object' || Array.isArray(item))
         return c.json({ error: 'ข้อมูลกะไม่ถูกต้อง' }, 400)
       const s = item as Record<string, unknown>
-      if (typeof s.key !== 'string' || !allowedKeys.has(s.key))
+      if (typeof s.key !== 'string' || !/^[a-zA-Z0-9_]+$/.test(s.key))
         return c.json({ error: 'กะไม่ถูกต้อง' }, 400)
+      if (seen.has(s.key)) return c.json({ error: 'กะซ้ำ' }, 400)
+      seen.add(s.key)
       if (typeof s.start !== 'string' || !TIME_PATTERN.test(s.start))
         return c.json({ error: 'รูปแบบเวลาไม่ถูกต้อง (HH:MM)' }, 400)
       if (typeof s.late !== 'number' || !Number.isFinite(s.late) || s.late < 0)
@@ -3043,22 +3267,30 @@ export function createApp(authenticate: Authenticate = currentUser) {
     const denied = await guard(c, authenticate, 'admin')
     if (denied) return denied
     const db = c.get('db')
+    const user = c.get('user')
     const enabled = await getSetting(db, 'telegram_enabled')
     const chatId = await getSetting(db, 'telegram_chat_id')
     const storedToken = await getSetting(db, 'telegram_bot_token')
     const botToken = await decryptTelegramToken(c.env, storedToken)
-    if (enabled !== 'true' || !chatId || !botToken)
+    if (enabled !== 'true' || !chatId || !botToken) {
+      await insertAudit(db, user?.id ?? 'unknown', 'notification_test', JSON.stringify({ channel: 'telegram', ok: false, error: 'not_configured' }))
       return c.json({ error: 'ยังไม่ได้ตั้งค่า Telegram' }, 400)
+    }
     try {
       const response = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ chat_id: chatId, text: 'ทดสอบการแจ้งเตือนจากระบบลงเวลา' }),
       })
-      if (!response.ok) return c.json({ error: 'ส่งข้อความไม่สำเร็จ' }, 502)
+      if (!response.ok) {
+        await insertAudit(db, user?.id ?? 'unknown', 'notification_test', JSON.stringify({ channel: 'telegram', ok: false, error: 'send_failed' }))
+        return c.json({ error: 'ส่งข้อความไม่สำเร็จ' }, 502)
+      }
     } catch {
+      await insertAudit(db, user?.id ?? 'unknown', 'notification_test', JSON.stringify({ channel: 'telegram', ok: false, error: 'connection_failed' }))
       return c.json({ error: 'เชื่อมต่อ Telegram ไม่ได้' }, 502)
     }
+    await insertAudit(db, user?.id ?? 'unknown', 'notification_test', JSON.stringify({ channel: 'telegram', ok: true }))
     return c.json({ ok: true })
   })
 
@@ -3103,18 +3335,78 @@ export function createApp(authenticate: Authenticate = currentUser) {
     const db = c.get('db')
     const user = c.get('user')
     const { enabled, token } = await getLineApiSettings(db, c.env)
-    if (!enabled || !token) return c.json({ error: 'ยังไม่ได้ตั้งค่า LINE API' }, 400)
+    if (!enabled || !token) {
+      await insertAudit(db, user?.id ?? 'unknown', 'notification_test', JSON.stringify({ channel: 'line', ok: false, error: 'not_configured' }))
+      return c.json({ error: 'ยังไม่ได้ตั้งค่า LINE API' }, 400)
+    }
     try {
       const response = await fetch('https://api.line.me/v2/bot/message/push', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({ to: user.id, messages: [{ type: 'text', text: 'ทดสอบการส่งข้อความ LINE' }] }),
       })
-      if (!response.ok) return c.json({ error: 'ส่งข้อความไม่สำเร็จ' }, 502)
+      if (!response.ok) {
+        await insertAudit(db, user?.id ?? 'unknown', 'notification_test', JSON.stringify({ channel: 'line', ok: false, error: 'send_failed' }))
+        return c.json({ error: 'ส่งข้อความไม่สำเร็จ' }, 502)
+      }
     } catch {
+      await insertAudit(db, user?.id ?? 'unknown', 'notification_test', JSON.stringify({ channel: 'line', ok: false, error: 'connection_failed' }))
       return c.json({ error: 'เชื่อมต่อ LINE ไม่ได้' }, 502)
     }
+    await insertAudit(db, user?.id ?? 'unknown', 'notification_test', JSON.stringify({ channel: 'line', ok: true }))
     return c.json({ ok: true })
+  })
+
+  /* --------------------------- anomaly thresholds --------------------------- */
+
+  app.get('/api/settings/anomalies', async (c) => {
+    const denied = await guard(c, authenticate, 'admin')
+    if (denied) return denied
+    const db = c.get('db')
+    const travel = await getSetting(db, 'anomaly_travel_speed_kmh')
+    const shared = await getSetting(db, 'anomaly_shared_device_window_ms')
+    const dup = await getSetting(db, 'anomaly_duplicate_window_ms')
+    return c.json({
+      travelSpeedKmh: travel ? Number(travel) : 300,
+      sharedDeviceWindowMs: shared ? Number(shared) : 5 * 60 * 1000,
+      duplicateWindowMs: dup ? Number(dup) : 60_000,
+    })
+  })
+
+  app.put('/api/settings/anomalies', async (c) => {
+    const denied = await guard(c, authenticate, 'admin')
+    if (denied) return denied
+    const body: unknown = await c.req.json().catch(() => null)
+    if (!body || typeof body !== 'object' || Array.isArray(body))
+      return c.json({ error: 'ข้อมูลไม่ถูกต้อง' }, 400)
+    const record = body as Record<string, unknown>
+    const travel = Number(record.travelSpeedKmh)
+    const shared = Number(record.sharedDeviceWindowMs)
+    const dup = Number(record.duplicateWindowMs)
+    if (!Number.isFinite(travel) || travel <= 0) return c.json({ error: 'ความเร็วต้องมากกว่า 0' }, 400)
+    if (!Number.isFinite(shared) || shared <= 0) return c.json({ error: 'ช่วงเวลาอุปกรณ์ต้องมากกว่า 0' }, 400)
+    if (!Number.isFinite(dup) || dup <= 0) return c.json({ error: 'ช่วงเวลาซ้ำต้องมากกว่า 0' }, 400)
+    const db = c.get('db')
+    await setSetting(db, 'anomaly_travel_speed_kmh', String(travel))
+    await setSetting(db, 'anomaly_shared_device_window_ms', String(shared))
+    await setSetting(db, 'anomaly_duplicate_window_ms', String(dup))
+    return c.json({ ok: true })
+  })
+
+  app.get('/api/settings/notifications/health', async (c) => {
+    const denied = await guard(c, authenticate, 'admin')
+    if (denied) return denied
+    const db = c.get('db')
+    const rows = await db
+      .prepare("SELECT id, actor_sub, action, detail, at FROM audit_log WHERE action = 'notification_test' ORDER BY at DESC LIMIT 20")
+      .all<{ id: string; actor_sub: string; detail: string | null; at: number }>()
+    const log = rows.results.map((r) => {
+      let parsed: { channel?: string; ok?: boolean; error?: string } = {}
+      try { parsed = r.detail ? JSON.parse(r.detail) : {} } catch { parsed = {} }
+      return { id: r.id, channel: parsed.channel ?? 'unknown', ok: Boolean(parsed.ok), error: parsed.error ?? null, at: r.at, actor: r.actor_sub }
+    })
+    const last = (channel: string) => log.find((e) => e.channel === channel) ?? null
+    return c.json({ telegram: last('telegram'), line: last('line'), log })
   })
 
   /* --------------------------- telegram bot webhook ------------------------- */

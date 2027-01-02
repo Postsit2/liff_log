@@ -19,7 +19,11 @@ import type {
 } from '../shared/types'
 import { connectLiff } from './lib/liff'
 import { BranchManager } from './BranchManager'
-import type { ErrorLogEntry, ShiftConfig } from './lib/api'
+import { PermissionsSection } from './PermissionsSection'
+import { BranchSettingsSection } from './BranchSettingsSection'
+import { NotificationHealthSection } from './NotificationHealthSection'
+import { AnomalyThresholdsSection } from './AnomalyThresholdsSection'
+import type { ErrorLogEntry, ShiftConfig, TelegramSettings, LineSettings } from './lib/api'
 import {
   deleteAttendanceRecord,
   decideLeaveRequest,
@@ -40,6 +44,18 @@ import {
   getNewEmployeeCount,
   getManagerIds,
   saveManagerIds,
+  getBranches,
+  saveBranches,
+  getTelegramSettings,
+  saveTelegramSettings,
+  testTelegramSettings,
+  connectTelegramWebhook,
+  getLineSettings,
+  saveLineSettings,
+  testLineSettings,
+  getNotificationHealth,
+  getAnomalyThresholds,
+  saveAnomalyThresholds,
   acknowledgeNewEmployees,
   deleteHoliday,
   saveHoliday,
@@ -700,6 +716,38 @@ export function DashboardApp() {
   const [managerEnvCount, setManagerEnvCount] = useState(0)
   const [managerIdInput, setManagerIdInput] = useState('')
   const [savingManagers, setSavingManagers] = useState(false)
+  const [viewerIds, setViewerIds] = useState<string[]>([])
+  const [dashboardIds, setDashboardIds] = useState<string[]>([])
+  const [viewerInput, setViewerInput] = useState('')
+  const [dashboardInput, setDashboardInput] = useState('')
+  const [savingPermissions, setSavingPermissions] = useState(false)
+  const [telegramEnabled, setTelegramEnabled] = useState(false)
+  const [telegramChatId, setTelegramChatId] = useState('')
+  const [telegramBotToken, setTelegramBotToken] = useState('')
+  const [telegramHasToken, setTelegramHasToken] = useState(false)
+  const [savingTelegram, setSavingTelegram] = useState(false)
+  const [telegramMessage, setTelegramMessage] = useState<string | null>(null)
+  const [webhookMessage, setWebhookMessage] = useState<string | null>(null)
+  const [connectingWebhook, setConnectingWebhook] = useState(false)
+  const [lineEnabled, setLineEnabled] = useState(true)
+  const [lineToken, setLineToken] = useState('')
+  const [lineHasToken, setLineHasToken] = useState(false)
+  const [savingLine, setSavingLine] = useState(false)
+  const [lineMessage, setLineMessage] = useState<string | null>(null)
+  const [branches, setBranches] = useState<{ id: string; name: string; lat: number; lon: number; radius: number; kiosk: number; refresh_seconds: number }[]>([])
+  const [savingBranches, setSavingBranches] = useState(false)
+  const [branchMessage, setBranchMessage] = useState<string | null>(null)
+  const [branchError, setBranchError] = useState<string | null>(null)
+  const [notificationHealth, setNotificationHealth] = useState<{
+    telegram: { id: string; channel: string; ok: boolean; error: string | null; at: number; actor: string } | null
+    line: { id: string; channel: string; ok: boolean; error: string | null; at: number; actor: string } | null
+    log: { id: string; channel: string; ok: boolean; error: string | null; at: number; actor: string }[]
+  } | null>(null)
+  const [anomalyTravelSpeed, setAnomalyTravelSpeed] = useState('300')
+  const [anomalySharedDevice, setAnomalySharedDevice] = useState(String(5 * 60 * 1000))
+  const [anomalyDuplicate, setAnomalyDuplicate] = useState('60000')
+  const [savingAnomalies, setSavingAnomalies] = useState(false)
+  const [anomalyMessage, setAnomalyMessage] = useState<string | null>(null)
   const [audit, setAudit] = useState<
     { id: string; actor: string; action: string; detail: string | null; at: number }[]
   >([])
@@ -791,9 +839,44 @@ export function DashboardApp() {
         // ignore
       }
       try {
+        setNotificationHealth(await getNotificationHealth(token))
+      } catch {
+        // ignore
+      }
+      try {
+        const t = await getAnomalyThresholds(token)
+        setAnomalyTravelSpeed(String(t.travelSpeedKmh))
+        setAnomalySharedDevice(String(t.sharedDeviceWindowMs))
+        setAnomalyDuplicate(String(t.duplicateWindowMs))
+      } catch {
+        // ignore
+      }
+      try {
+        setBranches(await getBranches(token))
+      } catch {
+        // ignore
+      }
+      try {
         const managers = await getManagerIds(token)
         setManagerIds(managers.ids)
+        setViewerIds(managers.viewerIds ?? [])
+        setDashboardIds(managers.dashboardIds ?? [])
         setManagerEnvCount(managers.envCount)
+      } catch {
+        // ignore
+      }
+      try {
+        const telegram = await getTelegramSettings(token)
+        setTelegramEnabled(telegram.enabled)
+        setTelegramChatId(telegram.chatId)
+        setTelegramHasToken(telegram.hasToken)
+      } catch {
+        // ignore
+      }
+      try {
+        const line = await getLineSettings(token)
+        setLineEnabled(line.enabled)
+        setLineHasToken(line.hasToken)
       } catch {
         // ignore
       }
@@ -886,6 +969,152 @@ export function DashboardApp() {
     setManagerIdInput('')
     void saveManagers(next)
   }, [managerIdInput, managerIds, saveManagers])
+
+  const splitLineIds = (value: string): string[] =>
+    value
+      .split(/[\s,]+/)
+      .map((item) => item.trim())
+      .filter(Boolean)
+
+  const savePermissions = useCallback(
+    async (nextManagers: string[], nextViewers: string[], nextDashboard?: string[]) => {
+      if (savingPermissions) return
+      setSavingPermissions(true)
+      setError(null)
+      try {
+        const saved = await saveManagerIds(token, nextManagers, nextViewers, nextDashboard)
+        setManagerIds(saved.ids)
+        setViewerIds(saved.viewerIds ?? nextViewers)
+        setDashboardIds(saved.dashboardIds ?? (nextDashboard ?? dashboardIds))
+        setManagerIdInput('')
+        setViewerInput('')
+        setDashboardInput('')
+        await load()
+      } catch (caught) {
+        setError(messageOf(caught))
+      } finally {
+        setSavingPermissions(false)
+      }
+    },
+    [savingPermissions, token, load, dashboardIds],
+  )
+
+  const addManager = useCallback(() => {
+    const ids = splitLineIds(managerIdInput)
+    if (!ids.length) return
+    void savePermissions([...new Set([...managerIds, ...ids])], viewerIds, dashboardIds)
+  }, [managerIdInput, managerIds, viewerIds, dashboardIds, savePermissions])
+
+  const addViewer = useCallback(() => {
+    const ids = splitLineIds(viewerInput)
+    if (!ids.length) return
+    void savePermissions(managerIds, [...new Set([...viewerIds, ...ids])], dashboardIds)
+  }, [viewerInput, managerIds, viewerIds, dashboardIds, savePermissions])
+
+  const addDashboard = useCallback(() => {
+    const ids = splitLineIds(dashboardInput)
+    if (!ids.length) return
+    void savePermissions(managerIds, viewerIds, [...new Set([...dashboardIds, ...ids])])
+  }, [dashboardInput, managerIds, viewerIds, dashboardIds, savePermissions])
+
+  const saveTelegram = useCallback(async () => {
+    if (savingTelegram) return
+    setSavingTelegram(true)
+    setTelegramMessage(null)
+    setError(null)
+    try {
+      await saveTelegramSettings(token, {
+        enabled: telegramEnabled,
+        chatId: telegramChatId,
+        botToken: telegramBotToken || undefined,
+      })
+      if (telegramBotToken) setTelegramHasToken(true)
+      setTelegramBotToken('')
+      setTelegramMessage('บันทึกการตั้งค่า Telegram แล้ว')
+    } catch (caught) {
+      setError(messageOf(caught))
+    } finally {
+      setSavingTelegram(false)
+    }
+  }, [savingTelegram, token, telegramEnabled, telegramChatId, telegramBotToken])
+
+  const saveLine = useCallback(async () => {
+    if (savingLine) return
+    setSavingLine(true)
+    setLineMessage(null)
+    setError(null)
+    try {
+      await saveLineSettings(token, {
+        enabled: lineEnabled,
+        token: lineToken || undefined,
+      })
+      if (lineToken) setLineHasToken(true)
+      setLineToken('')
+      setLineMessage('บันทึกการตั้งค่า LINE API แล้ว')
+    } catch (caught) {
+      setError(messageOf(caught))
+    } finally {
+      setSavingLine(false)
+    }
+  }, [savingLine, token, lineEnabled, lineToken])
+
+  const saveAnomalies = useCallback(async () => {
+    setSavingAnomalies(true)
+    setAnomalyMessage(null)
+    setError(null)
+    try {
+      await saveAnomalyThresholds(token, {
+        travelSpeedKmh: Number(anomalyTravelSpeed),
+        sharedDeviceWindowMs: Number(anomalySharedDevice),
+        duplicateWindowMs: Number(anomalyDuplicate),
+      })
+      setAnomalyMessage('บันทึกเกณฑ์ความผิดปกติแล้ว')
+    } catch (caught) {
+      setError(messageOf(caught))
+    } finally {
+      setSavingAnomalies(false)
+    }
+  }, [token, anomalyTravelSpeed, anomalySharedDevice, anomalyDuplicate])
+
+  const testLine = useCallback(async () => {
+    setLineMessage(null)
+    setError(null)
+    try {
+      await testLineSettings(token)
+      setLineMessage('ส่งข้อความทดสอบ LINE สำเร็จ')
+      try { setNotificationHealth(await getNotificationHealth(token)) } catch { /* ignore */ }
+    } catch (caught) {
+      setError(messageOf(caught))
+      try { setNotificationHealth(await getNotificationHealth(token)) } catch { /* ignore */ }
+    }
+  }, [token])
+
+  const testTelegram = useCallback(async () => {
+    setTelegramMessage(null)
+    setError(null)
+    try {
+      await testTelegramSettings(token)
+      setTelegramMessage('ส่งข้อความทดสอบไปยัง Telegram แล้ว')
+      try { setNotificationHealth(await getNotificationHealth(token)) } catch { /* ignore */ }
+    } catch (caught) {
+      setError(messageOf(caught))
+      try { setNotificationHealth(await getNotificationHealth(token)) } catch { /* ignore */ }
+    }
+  }, [token])
+
+  const connectWebhook = useCallback(async () => {
+    setConnectingWebhook(true)
+    setWebhookMessage(null)
+    setError(null)
+    try {
+      const result = await connectTelegramWebhook(token)
+      setWebhookMessage(`เชื่อมต่อ Webhook แล้ว: ${result.url}`)
+    } catch (caught) {
+      setError(messageOf(caught))
+    } finally {
+      setConnectingWebhook(false)
+    }
+  }, [token])
 
   const toggleLeave = useCallback(
     async (member: TeamMember) => {
@@ -1326,6 +1555,41 @@ export function DashboardApp() {
               </p>
             )}
 
+            <div className="mt-3 flex justify-end">
+              <button
+                type="button"
+                disabled={!report}
+                onClick={() => {
+                  if (!report) return
+                  const rows = [
+                    ['name', 'status', 'inAt', 'outAt', 'minutes', 'monthMinutes', 'monthOtMinutes', 'anomalies'],
+                    ...report.members.map((m) => [
+                      m.name,
+                      m.status,
+                      m.day.inAt ? new Date(m.day.inAt).toISOString() : '',
+                      m.day.outAt ? new Date(m.day.outAt).toISOString() : '',
+                      m.day.minutes,
+                      m.month.minutes,
+                      m.month.otMinutes,
+                      (m.anomalies ?? []).map((a) => a.type).join(';'),
+                    ]),
+                  ]
+                  const csv = rows
+                    .map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(','))
+                    .join('\n')
+                  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
+                  const url = URL.createObjectURL(blob)
+                  const a = document.createElement('a')
+                  a.href = url
+                  a.download = `team-report-${report.date}.csv`
+                  a.click()
+                  URL.revokeObjectURL(url)
+                }}
+                className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-[11.5px] font-bold text-slate-700 transition hover:bg-slate-50 disabled:opacity-60"
+              >
+                ส่งออก CSV
+              </button>
+            </div>
             <section className="mt-3 overflow-hidden rounded-[26px] border border-white bg-white/90 shadow-[0_24px_55px_-46px_rgba(15,23,42,0.45)]">
               <div
                 className={`grid ${COLUMNS} items-center gap-2 bg-slate-50/80 px-4 py-2.5 text-[10px] font-bold uppercase tracking-wide text-slate-400`}
@@ -1601,6 +1865,224 @@ export function DashboardApp() {
                   ))}
                 </ul>
               )}
+            {session?.canDashboard && (
+              <PermissionsSection
+                managerIds={managerIds}
+                viewerIds={viewerIds}
+                dashboardIds={dashboardIds}
+                canEditDashboard={Boolean(session?.canDashboard)}
+                envCount={managerEnvCount}
+                managerInput={managerIdInput}
+                viewerInput={viewerInput}
+                dashboardInput={dashboardInput}
+                setManagerInput={setManagerIdInput}
+                setViewerInput={setViewerInput}
+                setDashboardInput={setDashboardInput}
+                saving={savingPermissions}
+                onAddManager={addManager}
+                onAddViewer={addViewer}
+                onAddDashboard={addDashboard}
+                onRemoveManager={(id) =>
+                  void savePermissions(
+                    managerIds.filter((item) => item !== id),
+                    viewerIds,
+                    dashboardIds,
+                  )
+                }
+                onRemoveViewer={(id) =>
+                  void savePermissions(
+                    managerIds,
+                    viewerIds.filter((item) => item !== id),
+                    dashboardIds,
+                  )
+                }
+                onRemoveDashboard={(id) =>
+                  void savePermissions(managerIds, viewerIds, dashboardIds.filter((item) => item !== id))
+                }
+              />
+            )}
+
+            {session?.canDashboard && (
+              <section className="mt-3 rounded-[26px] border border-white bg-white/90 p-4 shadow-[0_20px_50px_-44px_rgba(15,23,42,0.4)]">
+                <h2 className="text-[13px] font-extrabold text-slate-800">การแจ้งเตือนผ่าน Telegram</h2>
+                <p className="mt-1 text-[11px] font-medium text-slate-400">
+                  เก็บการเข้าสู่ระบบด้วย LINE ไว้เหมือนเดิม แต่ส่งข้อความหลังบ้าน (สรุปประจำวัน/แจ้งเตือนข้อผิดพลาด) ไปยัง Telegram ได้
+                </p>
+                <label className="mt-3 flex items-center gap-2 text-[12px] font-semibold text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={telegramEnabled}
+                    onChange={(event) => setTelegramEnabled(event.target.checked)}
+                    className="size-4"
+                  />
+                  เปิดใช้งาน Telegram
+                </label>
+                <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                  <label className="block">
+                    <span className="text-[11px] font-bold text-slate-500">Chat ID</span>
+                    <input
+                      value={telegramChatId}
+                      onChange={(event) => setTelegramChatId(event.target.value)}
+                      placeholder="-1001234567890"
+                      className="mt-1 h-9 w-full rounded-xl border border-slate-200 px-3 text-[12px]"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="text-[11px] font-bold text-slate-500">
+                      Bot token {telegramHasToken ? '(มีอยู่แล้ว)' : ''}
+                    </span>
+                    <input
+                      type="password"
+                      value={telegramBotToken}
+                      onChange={(event) => setTelegramBotToken(event.target.value)}
+                      placeholder={telegramHasToken ? 'เว้นว่างเพื่อเก็บค่าเดิม' : '123456:ABC...'}
+                      className="mt-1 h-9 w-full rounded-xl border border-slate-200 px-3 text-[12px]"
+                    />
+                  </label>
+                </div>
+                {telegramMessage && (
+                  <p className="mt-2 text-[11.5px] font-semibold text-emerald-600">{telegramMessage}</p>
+                )}
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={savingTelegram}
+                    onClick={() => void saveTelegram()}
+                    className="h-9 rounded-xl bg-[#06C755] px-3 text-[11.5px] font-bold text-white transition hover:bg-[#05b34c] disabled:opacity-60"
+                  >
+                    {savingTelegram ? 'กำลังบันทึก…' : 'บันทึก'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void testTelegram()}
+                    className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-[11.5px] font-bold text-slate-700 transition hover:bg-slate-50"
+                  >
+                    ทดสอบส่งข้อความ
+                  </button>
+                  <button
+                    type="button"
+                    disabled={connectingWebhook}
+                    onClick={() => void connectWebhook()}
+                    className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-[11.5px] font-bold text-slate-700 transition hover:bg-slate-50 disabled:opacity-60"
+                  >
+                    {connectingWebhook ? 'กำลังเชื่อมต่อ…' : 'ทำให้เป็นบอท (Webhook)'}
+                  </button>
+                </div>
+                {webhookMessage && (
+                  <p className="mt-2 text-[11.5px] font-semibold text-emerald-600">{webhookMessage}</p>
+                )}
+              </section>
+            )}
+
+            {session?.canDashboard && (
+              <section className="mt-3 rounded-[26px] border border-white bg-white/90 p-4 shadow-[0_20px_50px_-44px_rgba(15,23,42,0.4)]">
+                <h2 className="text-[13px] font-extrabold text-slate-800">LINE Messaging API</h2>
+                <p className="mt-1 text-[11px] font-medium text-slate-400">
+                  ใช้ส่งการแจ้งเตือนผ่าน LINE (สรุปรายวัน, การอนุมัติคำขอ, แจ้งเตือนข้อผิดพลาด)
+                </p>
+                <label className="mt-3 flex items-center gap-2 text-[12px] font-semibold text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={lineEnabled}
+                    onChange={(event) => setLineEnabled(event.target.checked)}
+                    className="size-4"
+                  />
+                  เปิดใช้งาน LINE API
+                </label>
+                <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                  <label className="block sm:col-span-2">
+                    <span className="text-[11px] font-bold text-slate-500">
+                      Channel access token {lineHasToken ? '(มีอยู่แล้ว)' : ''}
+                    </span>
+                    <input
+                      type="password"
+                      value={lineToken}
+                      onChange={(event) => setLineToken(event.target.value)}
+                      placeholder={lineHasToken ? 'เว้นว่างเพื่อเก็บค่าเดิม' : 'Channel access token'}
+                      className="mt-1 h-9 w-full rounded-xl border border-slate-200 px-3 text-[12px]"
+                    />
+                  </label>
+                </div>
+                {lineMessage && (
+                  <p className="mt-2 text-[11.5px] font-semibold text-emerald-600">{lineMessage}</p>
+                )}
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={savingLine}
+                    onClick={() => void saveLine()}
+                    className="h-9 rounded-xl bg-[#06C755] px-3 text-[11.5px] font-bold text-white transition hover:bg-[#05b34c] disabled:opacity-60"
+                  >
+                    {savingLine ? 'กำลังบันทึก…' : 'บันทึก'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void testLine()}
+                    className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-[11.5px] font-bold text-slate-700 transition hover:bg-slate-50"
+                  >
+                    ทดสอบส่งข้อความ
+                  </button>
+                </div>
+              </section>
+            )}
+            {session?.canDashboard && (
+              <BranchSettingsSection
+                branches={branches}
+                setBranches={(next) => {
+                  setBranches(next)
+                  setBranchError(null)
+                }}
+                saving={savingBranches}
+                message={branchMessage}
+                error={branchError}
+                onSave={async () => {
+                  setBranchError(null)
+                  setBranchMessage(null)
+                  setError(null)
+                  const invalid = branches.find((b) => b.radius <= 0 || b.refresh_seconds <= 0)
+                  if (invalid) {
+                    setBranchError('รัศมีและอัตราการรีเฟรชต้องมากกว่า 0')
+                    return
+                  }
+                  setSavingBranches(true)
+                  try {
+                    await saveBranches(
+                      token,
+                      branches.map((b) => ({
+                        id: b.id,
+                        name: b.name,
+                        lat: b.lat,
+                        lon: b.lon,
+                        radius: b.radius,
+                        kiosk: Boolean(b.kiosk),
+                        refreshSeconds: b.refresh_seconds,
+                      })),
+                    )
+                    setBranchMessage('บันทึกการตั้งค่าสาขาแล้ว')
+                    setBranches(await getBranches(token))
+                  } catch (caught) {
+                    setError(messageOf(caught))
+                  } finally {
+                    setSavingBranches(false)
+                  }
+                }}
+              />
+            )}
+
+            <AnomalyThresholdsSection
+              travelSpeedKmh={anomalyTravelSpeed}
+              setTravelSpeedKmh={setAnomalyTravelSpeed}
+              sharedDeviceWindowMs={anomalySharedDevice}
+              setSharedDeviceWindowMs={setAnomalySharedDevice}
+              duplicateWindowMs={anomalyDuplicate}
+              setDuplicateWindowMs={setAnomalyDuplicate}
+              saving={savingAnomalies}
+              message={anomalyMessage}
+              error={null}
+              onSave={() => void saveAnomalies()}
+            />
+            <NotificationHealthSection health={notificationHealth} />
+
             </section>
               </>
             )}

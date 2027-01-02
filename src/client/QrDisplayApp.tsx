@@ -18,8 +18,8 @@ export function QrDisplayApp() {
   const [announcements, setAnnouncements] = useState<QrAnnouncement[]>([])
   const [error, setError] = useState<string | null>(null)
   const [now, setNow] = useState(() => Date.now())
-  const [branch, setBranch] = useState<{ id?: string; name: string; lat: number; lon: number; radius: number } | null>(null)
-  const [branches, setBranches] = useState<{ id: string; name: string; lat: number; lon: number; radius: number }[]>([])
+  const [branch, setBranch] = useState<{ id?: string; name: string; lat: number; lon: number; radius: number; kiosk?: number; refresh_seconds?: number } | null>(null)
+  const [branches, setBranches] = useState<{ id: string; name: string; lat: number; lon: number; radius: number; kiosk?: number; refresh_seconds?: number }[]>([])
   const [selectedBranchId, setSelectedBranchId] = useState<string>('')
   const selectedBranchRef = useRef<string>(branchId || '')
   useEffect(() => {
@@ -34,11 +34,32 @@ export function QrDisplayApp() {
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const wakeLockRef = useRef<any>(null)
   const [kiosk, setKiosk] = useState(false)
+  const [showLineQr, setShowLineQr] = useState(false)
+  const [lineQrDataUrl, setLineQrDataUrl] = useState<string | null>(null)
 
+  useEffect(() => {
+    if (!showLineQr || lineQrDataUrl) return
+    let cancelled = false
+    import('qrcode')
+      .then(({ default: QRCode }) => QRCode.toDataURL('https://lin.ee/VCi6rr5', { width: 256, margin: 1 }))
+      .then((url) => {
+        if (!cancelled) setLineQrDataUrl(url)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [showLineQr, lineQrDataUrl])
+
+  const refreshMsRef = useRef(2000)
   useEffect(() => {
     if (!branches.length || !selectedBranchId) return
     const selected = branches.find((item) => item.id === selectedBranchId)
-    if (selected) setBranch(selected)
+    if (!selected) return
+    setBranch(selected)
+    const seconds = typeof selected.refresh_seconds === 'number' && selected.refresh_seconds > 0 ? selected.refresh_seconds : 2
+    refreshMsRef.current = seconds * 1000
+    if (selected.kiosk) setKiosk(true)
   }, [selectedBranchId, branches])
 
   useEffect(() => {
@@ -132,7 +153,7 @@ export function QrDisplayApp() {
         setError(null)
         setLastRefreshAt(Date.now())
         // Poll often so the QR rotates right after an employee scans it.
-        timer = window.setTimeout(refresh, 2_000)
+        timer = window.setTimeout(refresh, refreshMsRef.current)
       } catch (caught) {
         if (cancelled) return
         setError(messageOf(caught))
@@ -300,12 +321,22 @@ export function QrDisplayApp() {
           <QrCode className="size-5 text-[#06A34A]" />
           QR สำหรับพนักงานลงเวลา
         </h1>
+        {branch && (
+          <p className="mt-1 text-[13px] font-extrabold text-[#06A34A]">{branch.name}</p>
+        )}
         <button
           type="button"
           onClick={toggleKiosk}
           className="mt-2 inline-flex h-8 items-center justify-center rounded-xl border border-slate-200 bg-white px-3 text-[11px] font-bold text-slate-600 transition hover:bg-slate-50"
         >
           {kiosk ? 'ออกจากโหมดคีออสก์' : 'เปิดโหมดคีออสก์ (เต็มจอ + กันหลับ)'}
+        </button>
+        <button
+          type="button"
+          onClick={() => setShowLineQr(true)}
+          className="mt-2 ml-2 inline-flex h-8 items-center justify-center rounded-xl border border-slate-200 bg-white px-3 text-[11px] font-bold text-slate-600 transition hover:bg-slate-50"
+        >
+          แสดง QR LINE
         </button>
         {error ? (
           <div className="mt-5 rounded-2xl bg-rose-50 px-4 py-3 text-left">
@@ -419,6 +450,39 @@ export function QrDisplayApp() {
           </>
         )}
       </section>
+      {showLineQr && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          onClick={() => setShowLineQr(false)}
+        >
+          <div
+            className="w-full max-w-xs rounded-3xl bg-white p-5 text-center shadow-xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <h3 className="flex items-center justify-center gap-2 text-[15px] font-extrabold text-slate-800">
+              <QrCode className="size-5 text-[#06C755]" />
+              QR เพิ่มเพื่อน LINE
+            </h3>
+            <div className="mx-auto mt-4 flex size-56 items-center justify-center rounded-2xl border border-slate-100 bg-white">
+              {lineQrDataUrl ? (
+                <img src={lineQrDataUrl} alt="QR LINE" className="size-52" />
+              ) : (
+                <Loader2 className="size-6 animate-spin text-slate-300" />
+              )}
+            </div>
+            <p className="mt-3 break-all text-[10.5px] font-medium text-slate-500 select-all">
+              https://lin.ee/VCi6rr5
+            </p>
+            <button
+              type="button"
+              onClick={() => setShowLineQr(false)}
+              className="mt-4 inline-flex h-11 w-full items-center justify-center rounded-2xl bg-slate-800 text-[13px] font-extrabold text-white"
+            >
+              ปิด
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react'
 import type {
+  AttendanceRecord,
   AttendanceState,
   CorrectionRequest,
   DaySummary,
@@ -23,7 +24,7 @@ import type {
   Session,
 } from '../shared/types'
 import { connectLiff, scanQrWithLine, type LiffProfile } from './lib/liff'
-import { ackAnnouncements, deleteMyAccount, exportMyData, getAttendance, getNewEmployeeCount, getOwnCorrectionRequests, getOwnLeaveRequests, getSession, getTodayColleagues, punch, requestCorrection, requestLeave, type Colleague } from './lib/api'
+import { ackAnnouncements, createShiftSwap, deleteMyAccount, exportMyData, getAttendance, getAttendanceHistory, getNewEmployeeCount, getOwnCorrectionRequests, getOwnLeaveRequests, getSession, getTodayColleagues, punch, requestCorrection, requestLeave, type Colleague } from './lib/api'
 import { parseQueue, processOfflineQueue, stringifyQueue } from './lib/offlineQueue'
 import { APP_VERSION } from '../shared/version'
 import {
@@ -312,6 +313,8 @@ export function App() {
   const [session, setSession] = useState<Session | null>(null)
   const [state, setState] = useState<AttendanceState | null>(null)
   const [insideGeofence, setInsideGeofence] = useState<boolean | null>(null)
+  const autoOutDone = useRef(false)
+  const autoOutTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [newEmployeeCount, setNewEmployeeCount] = useState(0)
   const [colleagues, setColleagues] = useState<Colleague[]>([])
 
@@ -386,6 +389,20 @@ export function App() {
     { id: string; day: string; reason: string | null; status: string; created_at: number; decision_note: string | null }[]
   >([])
   const [myCorrections, setMyCorrections] = useState<CorrectionRequest[]>([])
+  const [historyMonth, setHistoryMonth] = useState(() => new Date().toISOString().slice(0, 7))
+  const [historyItems, setHistoryItems] = useState<AttendanceRecord[]>([])
+  const [historyLoading, setHistoryLoading] = useState(false)
+
+  useEffect(() => {
+    if (!token) return
+    let cancelled = false
+    setHistoryLoading(true)
+    getAttendanceHistory(token, historyMonth)
+      .then((items) => { if (!cancelled) setHistoryItems(items) })
+      .catch(() => { if (!cancelled) setHistoryItems([]) })
+      .finally(() => { if (!cancelled) setHistoryLoading(false) })
+    return () => { cancelled = true }
+  }, [token, historyMonth])
   const [corrRecordId, setCorrRecordId] = useState('')
   const [corrKind, setCorrKind] = useState<PunchKind>('out')
   const [corrAt, setCorrAt] = useState(() => inputDateTime(Date.now()))
@@ -749,6 +766,32 @@ export function App() {
 
   const today = state?.today ?? null
   const isWorking = Boolean(today?.openSince)
+
+  // Auto clock-out when leaving the allowed GPS area for a sustained period.
+  // A short trip outside does not end the workday; only 30s of continuous
+  // outside time triggers the automatic clock-out.
+  useEffect(() => {
+    if (autoOutTimer.current) {
+      clearTimeout(autoOutTimer.current)
+      autoOutTimer.current = null
+    }
+    if (!isWorking || insideGeofence !== false) {
+      if (insideGeofence === true) autoOutDone.current = false
+      return
+    }
+    if (autoOutDone.current) return
+    autoOutTimer.current = setTimeout(() => {
+      if (autoOutDone.current) return
+      autoOutDone.current = true
+      void handlePunch('out')
+    }, 30000)
+    return () => {
+      if (autoOutTimer.current) {
+        clearTimeout(autoOutTimer.current)
+        autoOutTimer.current = null
+      }
+    }
+  }, [isWorking, insideGeofence, handlePunch])
   const announcements = state?.announcements ?? []
   const pendingAck =
     announcements.find((item) => item.requireAck && !item.acked) ?? null
@@ -930,6 +973,11 @@ export function App() {
                     กะ: {SHIFT_LABELS[state.shift] ?? state.shift}
                   </p>
                 )}
+                {state?.rosterShift && (
+                  <p className="mt-0.5 text-[9.5px] font-semibold text-[#06A34A]">
+                    โรสเตอร์วันนี้: {SHIFT_LABELS[state.rosterShift] ?? state.rosterShift}
+                  </p>
+                )}
               </div>
               <button
                 type="button"
@@ -992,6 +1040,14 @@ export function App() {
                     </div>
                   ))}
                 </div>
+              )}
+
+              {insideGeofence === false && (
+                <p className="mx-auto mb-3 max-w-[330px] rounded-2xl border border-amber-200 bg-amber-50 px-4 py-2 text-center text-[12px] font-bold text-amber-700">
+                  {isWorking
+                    ? 'คุณอยู่นอกพื้นที่อนุญาต — กรุณาลงเวลาออกงาน'
+                    : 'คุณอยู่นอกพื้นที่อนุญาต — ลงเวลาเข้างานไม่ได้'}
+                </p>
               )}
 
               <div className="mt-6 flex justify-center">
@@ -1460,6 +1516,33 @@ export function App() {
                     ยังไม่มีประวัติก่อนหน้านี้
                   </p>
                 </div>
+              )}
+            </section>
+
+            {/* Self-service monthly history */}
+            <section className="animate-card-in rounded-[26px] border border-white bg-white/85 p-4 shadow-[0_22px_55px_-44px_rgba(15,23,42,0.45)] backdrop-blur-xl">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <h2 className="text-[13px] font-extrabold text-slate-800">ประวัติรายเดือน</h2>
+                <input
+                  type="month"
+                  value={historyMonth}
+                  onChange={(e) => setHistoryMonth(e.target.value)}
+                  className="h-8 rounded-xl border border-slate-200 bg-white px-2 text-[11.5px] font-semibold"
+                />
+              </div>
+              {historyLoading ? (
+                <p className="text-[11.5px] text-slate-400">กำลังโหลด…</p>
+              ) : historyItems.length > 0 ? (
+                <ul className="space-y-1.5">
+                  {historyItems.map((it) => (
+                    <li key={it.id} className="flex items-center justify-between rounded-xl bg-slate-50/80 px-3 py-2 text-[11.5px]">
+                      <span className="font-semibold text-slate-700">{it.day}</span>
+                      <span className="text-slate-500">{it.kind === 'in' ? 'เข้า' : 'ออก'} {new Date(it.at).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-[11.5px] text-slate-400">ไม่มีข้อมูลในเดือนนี้</p>
               )}
             </section>
               </>
