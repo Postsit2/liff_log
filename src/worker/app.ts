@@ -12,6 +12,7 @@ import type {
   TeamReport,
 } from '../shared/types'
 import { channelIds, currentUser, identityMode, managerIds, type Env } from './auth'
+import { buildPushPayload } from '@block65/webcrypto-web-push'
 import {
   dayKeyOf,
   emptyDay,
@@ -1068,6 +1069,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
           const hours = Math.max(0.001, (Date.now() - lastGeo.at) / 3600000)
           if (km / hours > anomalyTravelSpeedKmh) {
             await insertAudit(db, user.id, 'suspicious_travel', `${km.toFixed(1)}km in ${hours.toFixed(2)}h`)
+            await sendWebPushToManagers(db, c.env, 'ความผิดปกติ', `${user.id}: เดินทางเป็นไปไม่ได้`)
             return c.json({ error: 'ตรวจพบการเดินทางที่เป็นไปไม่ได้ กรุณาติดต่อผู้จัดการ' }, 403)
           }
         }
@@ -1081,6 +1083,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
             .first<{ owner_sub: string }>()
           if (recent) {
             await insertAudit(db, user.id, 'shared_device', parsed.deviceId)
+            await sendWebPushToManagers(db, c.env, 'ความผิดปกติ', `${user.id}: ใช้อุปกรณ์ร่วม`)
             return c.json({ error: 'อุปกรณ์นี้ถูกใช้โดยบัญชีอื่นเมื่อเร็วๆ นี้' }, 403)
           }
         }
@@ -1110,6 +1113,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
       }
       if (previousPunch.kind === parsed.kind && Date.now() - previousPunch.at < anomalyDuplicateWindowMs) {
         await insertAudit(db, user.id, 'duplicate_punch', `${previousPunch.kind} within ${Date.now() - previousPunch.at}ms`)
+        await sendWebPushToManagers(db, c.env, 'ความผิดปกติ', `${user.id}: ลงเวลาซ้ำ`)
         return c.json({ error: 'ลงเวลาซ้ำเร็วเกินไป กรุณารอสักครู่' }, 409)
       }
     }
@@ -1591,6 +1595,10 @@ export function createApp(authenticate: Authenticate = currentUser) {
       .prepare("SELECT detail FROM audit_log WHERE action = 'anomaly_acknowledged'")
       .all<{ detail: string | null }>()
     const acked = new Set(ackRows.results.map((row) => row.detail).filter(Boolean))
+    const falsePositiveRows = await db
+      .prepare("SELECT detail FROM audit_log WHERE action = 'anomaly_false_positive'")
+      .all<{ detail: string | null }>()
+    const falsePositives = new Set(falsePositiveRows.results.map((row) => row.detail).filter(Boolean))
     const employees = await db
       .prepare('SELECT owner_sub, name FROM employees')
       .all<{ owner_sub: string; name: string }>()
@@ -1605,7 +1613,8 @@ export function createApp(authenticate: Authenticate = currentUser) {
         type: row.action,
         detail: row.detail,
         at: row.at,
-        acknowledged: acked.has(row.id),
+        acknowledged: acked.has(row.id) || falsePositives.has(row.id),
+        falsePositive: falsePositives.has(row.id),
       }))
     return c.json({ anomalies })
   })
@@ -1643,6 +1652,49 @@ export function createApp(authenticate: Authenticate = currentUser) {
     }
     return c.json({ ok: true, acknowledged })
   })
+
+  const handleAnomalyFalsePositive = async (c: any) => {
+    const denied = await guard(c, authenticate, 'team')
+    if (denied) return denied
+    const db = c.get('db') as D1Database
+    const user = c.get('user') as { id: string }
+    const body = (await c.req.json().catch(() => null)) as { id?: unknown; ids?: unknown } | null
+    const anomalyActions = ['duplicate_punch', 'suspicious_travel', 'shared_device']
+    const ids = Array.isArray(body?.ids)
+      ? body.ids.filter((value): value is string => typeof value === 'string')
+      : typeof body?.id === 'string'
+        ? [body.id]
+        : []
+    if (ids.length === 0) return c.json({ error: 'ไม่พบรายการ' }, 400)
+    let marked = 0
+    for (const id of ids) {
+      const row = await db
+        .prepare(
+          `SELECT id FROM audit_log WHERE id = ? AND action IN (${anomalyActions.map(() => '?').join(',')})`,
+        )
+        .bind(id, ...anomalyActions)
+        .first<{ id: string }>()
+      if (!row) continue
+      const existing = await db
+        .prepare("SELECT id FROM audit_log WHERE action = 'anomaly_false_positive' AND detail = ?")
+        .bind(id)
+        .first<{ id: string }>()
+      if (!existing) {
+        await insertAudit(db, user.id, 'anomaly_false_positive', id)
+        marked += 1
+      }
+      const ackedExisting = await db
+        .prepare("SELECT id FROM audit_log WHERE action = 'anomaly_acknowledged' AND detail = ?")
+        .bind(id)
+        .first<{ id: string }>()
+      if (!ackedExisting) {
+        await insertAudit(db, user.id, 'anomaly_acknowledged', id)
+      }
+    }
+    return c.json({ ok: true, marked })
+  }
+  app.post('/api/team/anomalies/false-positive', handleAnomalyFalsePositive)
+  app.post('/api/team/anomalies/mark-false-positive', handleAnomalyFalsePositive)
 
   app.post('/api/team/anomalies/correct', async (c) => {
     const denied = await guard(c, authenticate, 'admin')
@@ -2286,6 +2338,116 @@ export function createApp(authenticate: Authenticate = currentUser) {
     }
   })
 
+  /* --------------------------- Push notifications --------------------------- */
+
+  app.get('/api/push/vapid-public-key', async (c) => {
+    const denied = await guard(c, authenticate, 'auth')
+    if (denied) return denied
+    const db = c.get('db')
+    await ensureSchema(db)
+    const vapid = await ensureVapidKeys(db)
+    return c.json({ publicKey: vapid.publicKey })
+  })
+
+  app.post('/api/push/subscribe', async (c) => {
+    const denied = await guard(c, authenticate, 'auth')
+    if (denied) return denied
+    const db = c.get('db')
+    const user = c.get('user')
+    await ensureSchema(db)
+    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null
+    const subscription = (body?.subscription ?? body) as Record<string, unknown> | null
+    const endpoint = typeof subscription?.endpoint === 'string' ? subscription.endpoint : null
+    const keys = subscription?.keys as Record<string, unknown> | undefined
+    const p256dh = typeof keys?.p256dh === 'string' ? keys.p256dh : null
+    const auth = typeof keys?.auth === 'string' ? keys.auth : null
+    if (!endpoint || !p256dh || !auth) return c.json({ error: 'ข้อมูล subscription ไม่ถูกต้อง' }, 400)
+    const manager = await isManagerOrOwner(c.req.raw, user, c.env, db)
+    await db
+      .prepare(
+        'INSERT INTO push_subscriptions (endpoint, user_sub, p256dh, auth, is_manager, created_at) VALUES (?,?,?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET user_sub = excluded.user_sub, p256dh = excluded.p256dh, auth = excluded.auth, is_manager = excluded.is_manager',
+      )
+      .bind(endpoint, user.id, p256dh, auth, manager ? 1 : 0, Date.now())
+      .run()
+    return c.json({ ok: true })
+  })
+
+  app.post('/api/push/unsubscribe', async (c) => {
+    const denied = await guard(c, authenticate, 'auth')
+    if (denied) return denied
+    const db = c.get('db')
+    const body = (await c.req.json().catch(() => null)) as { endpoint?: unknown } | null
+    const endpoint = typeof body?.endpoint === 'string' ? body.endpoint : null
+    if (!endpoint) return c.json({ error: 'กรุณาระบุ endpoint' }, 400)
+    await db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').bind(endpoint).run()
+    return c.json({ ok: true })
+  })
+
+  /* --------------------------- Payroll export --------------------------- */
+
+  app.post('/api/team/payroll/export', async (c) => {
+    const denied = await guard(c, authenticate, 'dashboard')
+    if (denied) return denied
+    if (!(await isManagerOrOwner(c.req.raw, c.get('user'), c.env, c.get('db')))) return c.json({ error: 'forbidden' }, 403)
+    const db = c.get('db')
+    await ensureSchema(db)
+    const body = (await c.req.json().catch(() => null)) as { month?: unknown; lock?: unknown } | null
+    const month = typeof body?.month === 'string' ? body.month : ''
+    if (!isMonthKey(month)) return c.json({ error: 'รูปแบบเดือนไม่ถูกต้อง' }, 400)
+    const lock = body?.lock !== false
+    const report = await buildTeamReport(db, c.env, `${month}-01`, month, identityMode(c.req.raw, c.env))
+    const lines = ['ชื่อ,กะ,วันที่มีเวลา,นาทีรวม,นาที OT,สาย (วัน)']
+    for (const member of report.members) {
+      const lateDays = member.monthDays.filter((d) => d.status === 'late').length
+      const escape = (value: string) => `"${String(value).replace(/"/g, '""')}"`
+      lines.push(
+        [
+          escape(member.name),
+          escape(member.shift ?? '-'),
+          member.month.days,
+          member.month.minutes,
+          member.month.otMinutes,
+          lateDays,
+        ].join(','),
+      )
+    }
+    const csv = lines.join('\n')
+    if (lock) {
+      const lockedRaw = await getSetting(db, LOCKED_MONTHS_KEY)
+      let locked: string[] = []
+      if (lockedRaw) {
+        try {
+          locked = JSON.parse(lockedRaw)
+        } catch {
+          locked = []
+        }
+      }
+      if (!locked.includes(month)) {
+        const next = [...locked, month].sort()
+        await setSetting(db, LOCKED_MONTHS_KEY, JSON.stringify(next))
+        await insertAudit(db, c.get('user').id, 'locked_months_changed', next.join(', '))
+      }
+    }
+    await insertAudit(db, c.get('user').id, 'payroll_exported', month)
+    let key: string | null = null
+    const files = c.env.FILES
+    if (files) {
+      key = `payroll/${month}.csv`
+      await files.put(key, csv, { httpMetadata: { contentType: 'text/csv' } })
+    }
+    return c.json({ ok: true, month, csv, key })
+  })
+  app.post('/api/team/payroll/export-and-lock', async (c) => {
+    const body = await c.req.text()
+    const req = new Request(c.req.raw.url.replace('/export-and-lock', '/export'), { method: 'POST', headers: c.req.raw.headers, body })
+    return app.fetch(req, c.env, c.executionCtx)
+  })
+  app.post('/api/team/export-payroll', async (c) => {
+    const body = await c.req.text()
+    const req = new Request(c.req.raw.url.replace('/export-payroll', '/payroll/export'), { method: 'POST', headers: c.req.raw.headers, body })
+    return app.fetch(req, c.env, c.executionCtx)
+  })
+
   /* --------------------------- Branches (manager) --------------------------- */
 
   app.get('/api/team/available-months', async (c) => {
@@ -2392,6 +2554,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
     const id = crypto.randomUUID()
     await db.prepare('INSERT INTO shift_swaps (id, date, requester_sub, target_sub, reason, status, created_at) VALUES (?,?,?,?,?,?,?)').bind(id, date, user.id, targetSub, reason || null, 'pending', Date.now()).run()
     await sendLinePush(c.env, targetSub, `คำขอสลับกะ: ${user.id} ขอสลับกะวันที่ ${date}${reason ? ` (${reason})` : ''}`)
+    await sendWebPushToManagers(c.get('db'), c.env, 'คำขอสลับกะ', `${user.id} ขอสลับกะวันที่ ${date}`)
     return c.json({ ok: true, id })
   })
 
@@ -2413,6 +2576,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
     await db.prepare('UPDATE shift_swaps SET status = ?, decided_by = ?, decided_at = ?, decision_note = ? WHERE id = ?').bind(newStatus, user.id, Date.now(), note || null, id).run()
     const decisionText = approve ? 'อนุมัติ' : 'ปฏิเสธ'
     await sendLinePush(c.env, row.requester_sub, `คำขอสลับกะวันที่ ${row.date}: ${decisionText}${note ? ` (${note})` : ''}`)
+    await sendWebPushToUser(c.get('db'), c.env, row.requester_sub, 'ผลคำขอสลับกะ', `วันที่ ${row.date}: ${decisionText}`)
     if (approve) {
       // Swap roster entries for that date if both exist.
       const reqRow = await db.prepare('SELECT shift FROM roster WHERE date = ? AND owner_sub = ?').bind(row.date, row.requester_sub).first<{ shift: string }>()
@@ -4096,6 +4260,90 @@ async function getLineApiSettings(
   return { enabled, token }
 }
 
+function toBase64UrlBytes(bytes: Uint8Array): string {
+  let binary = ''
+  for (const byte of bytes) binary += String.fromCharCode(byte)
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+async function ensureVapidKeys(db: D1Database): Promise<{ publicKey: string; privateKey: string; subject: string }> {
+  await ensureSchema(db)
+  let publicKey = await getSetting(db, 'vapid_public_key')
+  let privateKey = await getSetting(db, 'vapid_private_key')
+  let subject = await getSetting(db, 'vapid_subject')
+  if (!publicKey || !privateKey) {
+    const keyPair = (await crypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      true,
+      ['sign', 'verify'],
+    )) as CryptoKeyPair
+    const publicRaw = new Uint8Array(await crypto.subtle.exportKey('raw', keyPair.publicKey) as ArrayBuffer)
+    const jwk = (await crypto.subtle.exportKey('jwk', keyPair.privateKey)) as { d?: string }
+    publicKey = toBase64UrlBytes(publicRaw)
+    privateKey = jwk.d ?? ''
+    subject = subject || 'mailto:admin@checkin.local'
+    await setSetting(db, 'vapid_public_key', publicKey)
+    await setSetting(db, 'vapid_private_key', privateKey)
+    await setSetting(db, 'vapid_subject', subject)
+  }
+  return { publicKey, privateKey, subject: subject || 'mailto:admin@checkin.local' }
+}
+
+async function sendWebPushToSubscription(
+  db: D1Database,
+  env: Env,
+  row: { endpoint: string; p256dh: string; auth: string },
+  title: string,
+  body: string,
+): Promise<void> {
+  try {
+    const vapid = await ensureVapidKeys(db)
+    const subscription = {
+      endpoint: row.endpoint,
+      expirationTime: null,
+      keys: { p256dh: row.p256dh, auth: row.auth },
+    }
+    const payload = await buildPushPayload(
+      { data: { title, body, url: '/' } },
+      subscription,
+      vapid,
+    )
+    const response = await fetch(row.endpoint, {
+      method: payload.method,
+      headers: payload.headers,
+      body: payload.body,
+    })
+    if (response.status === 404 || response.status === 410) {
+      await db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').bind(row.endpoint).run()
+    }
+  } catch {
+    // Ignore delivery failures.
+  }
+}
+
+async function sendWebPushToManagers(db: D1Database, env: Env, title: string, body: string): Promise<void> {
+  if (!db) return
+  await ensureSchema(db)
+  const rows = await db
+    .prepare('SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE is_manager = 1')
+    .all<{ endpoint: string; p256dh: string; auth: string }>()
+  for (const row of rows.results ?? []) {
+    await sendWebPushToSubscription(db, env, row, title, body)
+  }
+}
+
+async function sendWebPushToUser(db: D1Database, env: Env, userSub: string, title: string, body: string): Promise<void> {
+  if (!db) return
+  await ensureSchema(db)
+  const rows = await db
+    .prepare('SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE user_sub = ?')
+    .bind(userSub)
+    .all<{ endpoint: string; p256dh: string; auth: string }>()
+  for (const row of rows.results ?? []) {
+    await sendWebPushToSubscription(db, env, row, title, body)
+  }
+}
+
 /** Sends a LINE push message to a single user. Silently ignores failures. */
 async function sendLinePush(env: Env, to: string, text: string): Promise<void> {
   const db = env.DB
@@ -4162,4 +4410,53 @@ export async function runDailyBackup(env: Env): Promise<void> {
     }
   }
   await insertAudit(db, 'system', 'daily_backup', new Date(now).toISOString())
+}
+
+export async function runMonthlyPayrollExport(env: Env): Promise<void> {
+  const db = env.DB
+  if (!db) return
+  await ensureSchema(db)
+  const now = Date.now()
+  const bangkok = new Date(now + 7 * 60 * 60 * 1000)
+  bangkok.setUTCMonth(bangkok.getUTCMonth() - 1)
+  const month = `${bangkok.getUTCFullYear()}-${String(bangkok.getUTCMonth() + 1).padStart(2, '0')}`
+  try {
+    const report = await buildTeamReport(db, env, `${month}-01`, month, 'line')
+    const lines = ['ชื่อ,กะ,วันที่มีเวลา,นาทีรวม,นาที OT,สาย (วัน)']
+    for (const member of report.members) {
+      const lateDays = member.monthDays.filter((d) => d.status === 'late').length
+      const escape = (value: string) => `"${String(value).replace(/"/g, '""')}"`
+      lines.push(
+        [
+          escape(member.name),
+          escape(member.shift ?? '-'),
+          member.month.days,
+          member.month.minutes,
+          member.month.otMinutes,
+          lateDays,
+        ].join(','),
+      )
+    }
+    const csv = lines.join('\n')
+    const lockedRaw = await getSetting(db, LOCKED_MONTHS_KEY)
+    let locked: string[] = []
+    if (lockedRaw) {
+      try {
+        locked = JSON.parse(lockedRaw)
+      } catch {
+        locked = []
+      }
+    }
+    if (!locked.includes(month)) {
+      const next = [...locked, month].sort()
+      await setSetting(db, LOCKED_MONTHS_KEY, JSON.stringify(next))
+      await insertAudit(db, 'system', 'locked_months_changed', next.join(', '))
+    }
+    await insertAudit(db, 'system', 'payroll_exported', month)
+    if (env.FILES) {
+      await env.FILES.put(`payroll/${month}.csv`, csv, { httpMetadata: { contentType: 'text/csv' } })
+    }
+  } catch {
+    // Ignore scheduled payroll export failures.
+  }
 }

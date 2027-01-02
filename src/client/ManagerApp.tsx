@@ -71,6 +71,10 @@ import {
   getAnomalies,
   acknowledgeAnomaly,
   acknowledgeAnomalies,
+  markAnomalyFalsePositive,
+  getVapidPublicKey,
+  subscribePush,
+  exportPayroll,
   createCorrectionFromAnomaly,
   type PersistedAnomaly,
   type R2Backup,
@@ -1223,6 +1227,27 @@ export function ManagerApp() {
     }
   }, [token, anomalyRows])
 
+  const markFalsePositiveItem = useCallback(
+    async (id: string) => {
+      if (!token) return
+      setBusyId(id)
+      setAnomalyMessage(null)
+      try {
+        await markAnomalyFalsePositive(token, [id])
+        setAnomalyRows((rows) =>
+          rows.map((row) =>
+            row.id === id ? { ...row, acknowledged: true, falsePositive: true } : row,
+          ),
+        )
+      } catch (caught) {
+        setAnomalyMessage(messageOf(caught))
+      } finally {
+        setBusyId(null)
+      }
+    },
+    [token],
+  )
+
   const startCorrection = useCallback((item: PersistedAnomaly) => {
     setCorrectingAnomalyId(item.id)
     setCorrectKind('in')
@@ -2093,6 +2118,58 @@ export function ManagerApp() {
               >
                 {savingLock ? 'กำลังบันทึก…' : monthLocked ? 'ปลดล็อกเดือนนี้' : 'ล็อกเดือนนี้'}
               </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const { csv } = await exportPayroll(token, month)
+                    const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' })
+                    const url = URL.createObjectURL(blob)
+                    const link = document.createElement('a')
+                    link.href = url
+                    link.download = `payroll-${month}.csv`
+                    link.click()
+                    URL.revokeObjectURL(url)
+                    setError('ส่งออกและล็อกเดือนแล้ว')
+                  } catch (caught) {
+                    setError(messageOf(caught))
+                  }
+                }}
+                className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-[11.5px] font-bold text-slate-600 transition hover:bg-slate-50"
+              >
+                ส่งออกและล็อกเดือน
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+                      setError('เบราว์เซอร์ไม่รองรับการแจ้งเตือน')
+                      return
+                    }
+                    const registration = await navigator.serviceWorker.register('/sw.js')
+                    const publicKey = await getVapidPublicKey(token)
+                    const padding = '='.repeat((4 - (publicKey.length % 4)) % 4)
+                    const base64 = (publicKey + padding).replace(/-/g, '+').replace(/_/g, '/')
+                    const rawData = window.atob(base64)
+                    const applicationServerKey = new Uint8Array(rawData.length)
+                    for (let i = 0; i < rawData.length; i += 1) {
+                      applicationServerKey[i] = rawData.charCodeAt(i)
+                    }
+                    const subscription = await registration.pushManager.subscribe({
+                      userVisibleOnly: true,
+                      applicationServerKey,
+                    })
+                    await subscribePush(token, subscription)
+                    setError('เปิดการแจ้งเตือนแล้ว')
+                  } catch (caught) {
+                    setError(messageOf(caught))
+                  }
+                }}
+                className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-[11.5px] font-bold text-slate-600 transition hover:bg-slate-50"
+              >
+                เปิดการแจ้งเตือน
+              </button>
             </section>
 
                         <section className="mt-3 overflow-hidden rounded-[26px] border border-white bg-white/90 shadow-[0_24px_55px_-46px_rgba(15,23,42,0.45)]">
@@ -2440,17 +2517,29 @@ export function ManagerApp() {
                           >
                             สร้างคำขอแก้เวลา
                           </button>
-                          {item.acknowledged ? (
+                          {item.falsePositive ? (
+                            <span className="text-[11px] font-bold text-slate-500">False positive</span>
+                          ) : item.acknowledged ? (
                             <span className="text-[11px] font-bold text-emerald-600">รับทราบแล้ว</span>
                           ) : (
-                            <button
-                              type="button"
-                              onClick={() => void acknowledgeAnomalyItem(item.id)}
-                              disabled={busyId === item.id}
-                              className="inline-flex h-8 items-center justify-center rounded-xl border border-slate-200 bg-white px-3 text-[11px] font-bold text-slate-600 transition hover:bg-slate-50 disabled:opacity-60"
-                            >
-                              {busyId === item.id ? 'กำลัง...' : 'รับทราบ'}
-                            </button>
+                            <div className="flex gap-2">
+                              <button
+                                type="button"
+                                onClick={() => void acknowledgeAnomalyItem(item.id)}
+                                disabled={busyId === item.id}
+                                className="inline-flex h-8 items-center justify-center rounded-xl border border-slate-200 bg-white px-3 text-[11px] font-bold text-slate-600 transition hover:bg-slate-50 disabled:opacity-60"
+                              >
+                                {busyId === item.id ? 'กำลัง...' : 'รับทราบ'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void markFalsePositiveItem(item.id)}
+                                disabled={busyId === item.id}
+                                className="inline-flex h-8 items-center justify-center rounded-xl border border-slate-200 bg-white px-3 text-[11px] font-bold text-slate-500 transition hover:bg-slate-50 disabled:opacity-60"
+                              >
+                                {busyId === item.id ? 'กำลัง...' : 'False positive'}
+                              </button>
+                            </div>
                           )}
                         </div>
                         {correctingAnomalyId === item.id && (

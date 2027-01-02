@@ -14,6 +14,7 @@
     "rollback": "node scripts/rollback.mjs"
   },
   "dependencies": {
+    "@block65/webcrypto-web-push": "^2.0.0",
     "@freebuff/auth": "0.1.0",
     "hono": "^4.13.0",
     "jspdf": "^4.2.1",

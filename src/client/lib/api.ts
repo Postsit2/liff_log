@@ -855,6 +855,7 @@ export type PersistedAnomaly = {
   detail: string | null
   at: number
   acknowledged: boolean
+  falsePositive?: boolean
 }
 
 export async function getAnomalies(
@@ -884,6 +885,49 @@ export async function acknowledgeAnomalies(token: string | null, ids: string[]):
     request(token, { method: 'POST', body: JSON.stringify({ ids }) }),
   )
   await readJson<{ ok: boolean }>(response)
+}
+
+export async function markAnomalyFalsePositive(token: string | null, ids: string[]): Promise<void> {
+  if (ids.length === 0) return
+  const response = await fetch(
+    '/api/team/anomalies/false-positive',
+    request(token, { method: 'POST', body: JSON.stringify({ ids }) }),
+  )
+  await readJson<{ ok: boolean }>(response)
+}
+
+export async function getVapidPublicKey(token: string | null): Promise<string> {
+  const response = await fetch('/api/push/vapid-public-key', request(token))
+  const body = await readJson<{ publicKey: string }>(response)
+  return body.publicKey
+}
+
+export async function subscribePush(
+  token: string | null,
+  subscription: PushSubscription,
+): Promise<void> {
+  const response = await fetch(
+    '/api/push/subscribe',
+    request(token, { method: 'POST', body: JSON.stringify({ subscription }) }),
+  )
+  await readJson<{ ok: boolean }>(response)
+}
+
+export async function unsubscribePush(token: string | null, endpoint: string): Promise<void> {
+  const response = await fetch(
+    '/api/push/unsubscribe',
+    request(token, { method: 'POST', body: JSON.stringify({ endpoint }) }),
+  )
+  await readJson<{ ok: boolean }>(response)
+}
+
+export async function exportPayroll(token: string | null, month: string): Promise<{ csv: string; key: string | null }> {
+  const response = await fetch(
+    '/api/team/payroll/export',
+    request(token, { method: 'POST', body: JSON.stringify({ month, lock: true }) }),
+  )
+  const body = await readJson<{ ok: boolean; csv: string; key: string | null }>(response)
+  return { csv: body.csv, key: body.key }
 }
 
 export async function createCorrectionFromAnomaly(
