@@ -921,13 +921,17 @@ export async function reviewPayroll(token: string | null, month: string): Promis
   await readJson<{ ok: boolean }>(response)
 }
 
-export async function exportPayroll(token: string | null, month: string): Promise<{ csv: string; key: string | null }> {
+export async function exportPayroll(
+  token: string | null,
+  month: string,
+  format: 'csv' | 'json' = 'csv',
+): Promise<{ content: string; format: string; key: string | null }> {
   const response = await fetch(
     '/api/team/payroll/export',
-    request(token, { method: 'POST', body: JSON.stringify({ month }) }),
+    request(token, { method: 'POST', body: JSON.stringify({ month, format }) }),
   )
-  const body = await readJson<{ ok: boolean; csv: string; key: string | null }>(response)
-  return { csv: body.csv, key: body.key }
+  const body = await readJson<{ ok: boolean; content: string; format: string; key: string | null }>(response)
+  return { content: body.content, format: body.format, key: body.key }
 }
 
 export async function createCorrectionFromAnomaly(

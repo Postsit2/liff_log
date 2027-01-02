@@ -760,22 +760,43 @@ const buildTeamReport = async (
 }
 
 function buildPayrollCsv(report: TeamReport): string {
-  const lines = ['ชื่อ,กะ,วันที่มีเวลา,นาทีรวม,นาที OT,สาย (วัน)']
+  const lines = ['รหัส,ชื่อ,กะ,วันที่มีเวลา,นาทีรวม,ชั่วโมงรวม,นาที OT,ชั่วโมง OT,สาย (วัน)']
   for (const member of report.members) {
     const lateDays = member.monthDays.filter((day) => day.status === 'late').length
     const escape = (value: string) => `"${String(value).replace(/"/g, '""')}"`
     lines.push(
       [
+        escape(member.id),
         escape(member.name),
         escape(member.shift ?? '-'),
         member.month.days,
         member.month.minutes,
+        (member.month.minutes / 60).toFixed(2),
         member.month.otMinutes,
+        (member.month.otMinutes / 60).toFixed(2),
         lateDays,
       ].join(','),
     )
   }
   return lines.join('\n')
+}
+
+function buildPayrollJson(report: TeamReport): string {
+  return JSON.stringify(
+    report.members.map((member) => ({
+      employeeId: member.id,
+      name: member.name,
+      shift: member.shift ?? null,
+      days: member.month.days,
+      minutes: member.month.minutes,
+      hours: Number((member.month.minutes / 60).toFixed(2)),
+      otMinutes: member.month.otMinutes,
+      otHours: Number((member.month.otMinutes / 60).toFixed(2)),
+      lateDays: member.monthDays.filter((day) => day.status === 'late').length,
+    })),
+    null,
+    2,
+  )
 }
 
 export function createApp(authenticate: Authenticate = currentUser) {
@@ -2415,11 +2436,13 @@ export function createApp(authenticate: Authenticate = currentUser) {
     if (!(await isManagerOrOwner(c.req.raw, c.get('user'), c.env, c.get('db')))) return c.json({ error: 'forbidden' }, 403)
     const db = c.get('db')
     await ensureSchema(db)
-    const body = (await c.req.json().catch(() => null)) as { month?: unknown } | null
+    const body = (await c.req.json().catch(() => null)) as { month?: unknown; format?: unknown } | null
     const month = typeof body?.month === 'string' ? body.month : ''
     if (!isMonthKey(month)) return c.json({ error: 'รูปแบบเดือนไม่ถูกต้อง' }, 400)
+    const format = body?.format === 'json' ? 'json' : 'csv'
     const report = await buildTeamReport(db, c.env, `${month}-01`, month, identityMode(c.req.raw, c.env))
-    const csv = buildPayrollCsv(report)
+    const content = format === 'json' ? buildPayrollJson(report) : buildPayrollCsv(report)
+    const contentType = format === 'json' ? 'application/json' : 'text/csv'
     const lockedRaw = await getSetting(db, LOCKED_MONTHS_KEY)
     let locked: string[] = []
     if (lockedRaw) {
@@ -2438,10 +2461,10 @@ export function createApp(authenticate: Authenticate = currentUser) {
     let key: string | null = null
     const files = c.env.FILES
     if (files) {
-      key = `payroll/${month}.csv`
-      await files.put(key, csv, { httpMetadata: { contentType: 'text/csv' } })
+      key = `payroll/${month}.${format === 'json' ? 'json' : 'csv'}`
+      await files.put(key, content, { httpMetadata: { contentType } })
     }
-    return c.json({ ok: true, month, csv, key })
+    return c.json({ ok: true, month, format, content, csv: format === 'csv' ? content : null, key })
   })
 
   app.post('/api/team/payroll/review', async (c) => {

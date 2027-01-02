@@ -2124,8 +2124,8 @@ export function ManagerApp() {
                 type="button"
                 onClick={async () => {
                   try {
-                    const { csv } = await exportPayroll(token, month)
-                    const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' })
+                    const { content } = await exportPayroll(token, month, 'csv')
+                    const blob = new Blob(['\uFEFF' + content], { type: 'text/csv;charset=utf-8' })
                     const url = URL.createObjectURL(blob)
                     const link = document.createElement('a')
                     link.href = url
