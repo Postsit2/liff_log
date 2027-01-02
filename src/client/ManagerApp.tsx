@@ -75,6 +75,7 @@ import {
   getVapidPublicKey,
   subscribePush,
   exportPayroll,
+  reviewPayroll,
   createCorrectionFromAnomaly,
   type PersistedAnomaly,
   type R2Backup,
@@ -1432,6 +1433,7 @@ export function ManagerApp() {
   )
 
   const monthLocked = Boolean(report?.lockedMonths?.includes(month))
+  const monthReviewed = Boolean(report?.reviewedMonths?.includes(month))
 
   const toggleMonthLock = useCallback(async () => {
     if (savingLock) return
@@ -2110,7 +2112,7 @@ export function ManagerApp() {
               </div>
               <button
                 type="button"
-                disabled={savingLock}
+                disabled={savingLock || (!monthLocked && !monthReviewed)}
                 onClick={() => void toggleMonthLock()}
                 className={`h-9 rounded-xl px-3 text-[11.5px] font-bold text-white transition disabled:opacity-60 ${
                   monthLocked ? 'bg-slate-700 hover:bg-slate-800' : 'bg-rose-500 hover:bg-rose-600'
@@ -2137,7 +2139,22 @@ export function ManagerApp() {
                 }}
                 className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-[11.5px] font-bold text-slate-600 transition hover:bg-slate-50"
               >
-                ส่งออกและล็อกเดือน
+                ส่งออก payroll
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await reviewPayroll(token, month)
+                    setError('อนุมัติ payroll เดือนนี้แล้ว')
+                    await load()
+                  } catch (caught) {
+                    setError(messageOf(caught))
+                  }
+                }}
+                className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-[11.5px] font-bold text-slate-600 transition hover:bg-slate-50"
+              >
+                อนุมัติ payroll
               </button>
               <button
                 type="button"

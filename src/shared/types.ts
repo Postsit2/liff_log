@@ -167,6 +167,7 @@ export type TeamReport = {
   qrAnnouncements?: QrAnnouncement[]
   office: { lat: number | null; lon: number | null; radius: number | null }
   lockedMonths?: string[]
+  reviewedMonths?: string[]
   members: TeamMember[]
   totals: {
     staff: number

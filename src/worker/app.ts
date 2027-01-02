@@ -63,6 +63,7 @@ const QR_ANNOUNCEMENT_KEY = 'qr_announcement'
 const QR_ANNOUNCEMENT_MAX = 500
 const QR_ANNOUNCEMENT_MAX_ITEMS = 10
 const LOCKED_MONTHS_KEY = 'locked_months'
+const REVIEWED_MONTHS_KEY = 'reviewed_months'
 
 type ResolvedShift = {
   start: string
@@ -178,6 +179,21 @@ function parseLockedMonths(raw: string | null): string[] {
 
 async function readLockedMonths(db: D1Database): Promise<string[]> {
   return parseLockedMonths(await getSetting(db, LOCKED_MONTHS_KEY))
+}
+
+function parseReviewedMonths(raw: string | null): string[] {
+  if (!raw) return []
+  try {
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return [...new Set(parsed.filter((item): item is string => typeof item === 'string' && isMonthKey(item)))].sort()
+  } catch {
+    return []
+  }
+}
+
+async function readReviewedMonths(db: D1Database): Promise<string[]> {
+  return parseReviewedMonths(await getSetting(db, REVIEWED_MONTHS_KEY))
 }
 
 async function monthIsLocked(db: D1Database, month: string): Promise<boolean> {
@@ -538,7 +554,7 @@ const buildTeamReport = async (
 ): Promise<TeamReport> => {
   const monthStartMs = Date.parse(`${month}-01T00:00:00+07:00`)
   const monthEndMs = Date.parse(`${lastDayOfMonth(month)}T23:59:59+07:00`)
-  const [employees, monthRows, leaveRows, holidayRows, auditRows, savedStart, officeLat, officeLon, officeRadius, savedShifts, savedQrMode, savedQrAnnouncements, savedLegacyAnnouncement, savedLockedMonths, savedQrBranchId] =
+  const [employees, monthRows, leaveRows, holidayRows, auditRows, savedStart, officeLat, officeLon, officeRadius, savedShifts, savedQrMode, savedQrAnnouncements, savedLegacyAnnouncement, savedLockedMonths, savedQrBranchId, savedReviewedMonths] =
     await Promise.all([
       db
         .prepare('SELECT owner_sub, name, picture, shift FROM employees ORDER BY name')
@@ -573,6 +589,7 @@ const buildTeamReport = async (
       getSetting(db, QR_ANNOUNCEMENT_KEY),
       getSetting(db, LOCKED_MONTHS_KEY),
       getSetting(db, 'qr_branch_id'),
+      getSetting(db, REVIEWED_MONTHS_KEY),
     ])
 
   const candidate = savedStart ?? env.WORK_START_TIME ?? WORK_START_DEFAULT
@@ -725,6 +742,7 @@ const buildTeamReport = async (
       radius: officeRadius ? Number(officeRadius) : null,
     },
     lockedMonths: parseLockedMonths(savedLockedMonths),
+    reviewedMonths: parseReviewedMonths(savedReviewedMonths),
     members,
     totals: {
       staff: members.length,
@@ -2085,6 +2103,12 @@ export function createApp(authenticate: Authenticate = currentUser) {
       )
         return c.json({ error: 'ข้อมูลเดือนที่ล็อกไม่ถูกต้อง' }, 400)
       const months = [...new Set(record.lockedMonths as string[])].sort()
+      const currentLocked = await readLockedMonths(db)
+      const reviewed = await readReviewedMonths(db)
+      const newlyLocked = months.filter((month) => !currentLocked.includes(month))
+      if (newlyLocked.some((month) => !reviewed.includes(month))) {
+        return c.json({ error: 'ต้องอนุมัติ payroll ก่อนล็อกเดือน' }, 400)
+      }
       await setSetting(db, LOCKED_MONTHS_KEY, JSON.stringify(months))
       await insertAudit(db, user.id, 'locked_months_changed', months.join(', ') || null)
     }
@@ -2418,6 +2442,24 @@ export function createApp(authenticate: Authenticate = currentUser) {
       await files.put(key, csv, { httpMetadata: { contentType: 'text/csv' } })
     }
     return c.json({ ok: true, month, csv, key })
+  })
+
+  app.post('/api/team/payroll/review', async (c) => {
+    const denied = await guard(c, authenticate, 'dashboard')
+    if (denied) return denied
+    if (!(await isManagerOrOwner(c.req.raw, c.get('user'), c.env, c.get('db')))) return c.json({ error: 'forbidden' }, 403)
+    const db = c.get('db')
+    await ensureSchema(db)
+    const body = (await c.req.json().catch(() => null)) as { month?: unknown } | null
+    const month = typeof body?.month === 'string' ? body.month : ''
+    if (!isMonthKey(month)) return c.json({ error: 'รูปแบบเดือนไม่ถูกต้อง' }, 400)
+    const reviewed = await readReviewedMonths(db)
+    if (!reviewed.includes(month)) {
+      const next = [...reviewed, month].sort()
+      await setSetting(db, REVIEWED_MONTHS_KEY, JSON.stringify(next))
+      await insertAudit(db, c.get('user').id, 'payroll_reviewed', month)
+    }
+    return c.json({ ok: true, month })
   })
 
   /* --------------------------- Branches (manager) --------------------------- */

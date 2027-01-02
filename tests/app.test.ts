@@ -980,6 +980,9 @@ test('locked months block edits, deletions, leave changes and correction request
     (await asBoss('/api/team/settings', 'PUT', { lockedMonths: ['bad-month'] })).status,
   ).toBe(400)
   expect(
+    (await asBoss('/api/team/payroll/review', 'POST', { month: '2030-01' })).status,
+  ).toBe(200)
+  expect(
     (await asBoss('/api/team/settings', 'PUT', { lockedMonths: ['2030-01'] })).status,
   ).toBe(200)
   const report = (await (

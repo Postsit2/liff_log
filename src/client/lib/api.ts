@@ -913,6 +913,14 @@ export async function subscribePush(
   await readJson<{ ok: boolean }>(response)
 }
 
+export async function reviewPayroll(token: string | null, month: string): Promise<void> {
+  const response = await fetch(
+    '/api/team/payroll/review',
+    request(token, { method: 'POST', body: JSON.stringify({ month }) }),
+  )
+  await readJson<{ ok: boolean }>(response)
+}
+
 export async function exportPayroll(token: string | null, month: string): Promise<{ csv: string; key: string | null }> {
   const response = await fetch(
     '/api/team/payroll/export',
