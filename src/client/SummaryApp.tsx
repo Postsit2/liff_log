@@ -337,7 +337,11 @@ function TimeCard({ member, report }: { member: TeamMember; report: TeamReport }
                 <td className="py-1 tabular-nums text-slate-600">{clockTime(d.inAt)}</td>
                 <td className="py-1 tabular-nums text-slate-600">{clockTime(d.outAt)}</td>
                 <td className="py-1 text-right tabular-nums text-slate-600">{d.minutes}</td>
-                <td className="py-1 text-slate-500">
+                <td
+                  className={`py-1 ${
+                    d.status === 'late' ? 'font-bold text-rose-600' : 'text-slate-500'
+                  }`}
+                >
                   {d.status === 'on-time'
                     ? 'ตรงเวลา'
                     : d.status === 'late'
@@ -388,7 +392,7 @@ function A5Card({ member, report }: { member: TeamMember; report: TeamReport }) 
         <li>ออกงาน: {member.day.outAt ? new Date(member.day.outAt).toLocaleString('th-TH') : '-'}</li>
         <li>นาทีวันนี้: {member.day.minutes} · OT วันนี้: {member.day.otMinutes}</li>
         <li>นาทีเดือนนี้: {member.month.minutes} · OT เดือนนี้: {member.month.otMinutes}</li>
-        <li>สถานะ: {member.status}</li>
+        <li className={member.status === 'late' ? 'font-bold text-rose-600' : ''}>สถานะ: {member.status === 'late' ? 'สาย' : member.status}</li>
       </ul>
       {member.day.records.length > 0 && (
         <div className="mt-2">
