@@ -2443,20 +2443,6 @@ export function createApp(authenticate: Authenticate = currentUser) {
     const report = await buildTeamReport(db, c.env, `${month}-01`, month, identityMode(c.req.raw, c.env))
     const content = format === 'json' ? buildPayrollJson(report) : buildPayrollCsv(report)
     const contentType = format === 'json' ? 'application/json' : 'text/csv'
-    const lockedRaw = await getSetting(db, LOCKED_MONTHS_KEY)
-    let locked: string[] = []
-    if (lockedRaw) {
-      try {
-        locked = JSON.parse(lockedRaw)
-      } catch {
-        locked = []
-      }
-    }
-    if (!locked.includes(month)) {
-      const next = [...locked, month].sort()
-      await setSetting(db, LOCKED_MONTHS_KEY, JSON.stringify(next))
-      await insertAudit(db, c.get('user').id, 'locked_months_changed', next.join(', '))
-    }
     await insertAudit(db, c.get('user').id, 'payroll_exported', month)
     let key: string | null = null
     const files = c.env.FILES
@@ -2464,7 +2450,7 @@ export function createApp(authenticate: Authenticate = currentUser) {
       key = `payroll/${month}.${format === 'json' ? 'json' : 'csv'}`
       await files.put(key, content, { httpMetadata: { contentType } })
     }
-    return c.json({ ok: true, month, format, content, csv: format === 'csv' ? content : null, key })
+    return c.json({ ok: true, month, format, content, key })
   })
 
   app.post('/api/team/payroll/review', async (c) => {
