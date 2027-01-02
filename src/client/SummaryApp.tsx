@@ -332,11 +332,11 @@ function TimeCard({ member, report }: { member: TeamMember; report: TeamReport }
           </thead>
           <tbody>
             {member.monthDays.map((d) => (
-              <tr key={d.day} className="border-b border-slate-50">
-                <td className="py-1 font-semibold text-slate-700">{dayTitle(d.day)}</td>
-                <td className="py-1 tabular-nums text-slate-600">{clockTime(d.inAt)}</td>
-                <td className="py-1 tabular-nums text-slate-600">{clockTime(d.outAt)}</td>
-                <td className="py-1 text-right tabular-nums text-slate-600">{d.minutes}</td>
+              <tr key={d.day} className={`border-b border-slate-50 ${d.status === 'late' ? 'font-bold text-rose-600' : ''}`}>
+                <td className={`py-1 font-semibold ${d.status === 'late' ? 'text-rose-600' : 'text-slate-700'}`}>{dayTitle(d.day)}</td>
+                <td className={`py-1 tabular-nums ${d.status === 'late' ? 'text-rose-600' : 'text-slate-600'}`}>{clockTime(d.inAt)}</td>
+                <td className={`py-1 tabular-nums ${d.status === 'late' ? 'text-rose-600' : 'text-slate-600'}`}>{clockTime(d.outAt)}</td>
+                <td className={`py-1 text-right tabular-nums ${d.status === 'late' ? 'text-rose-600' : 'text-slate-600'}`}>{d.minutes}</td>
                 <td
                   className={`py-1 ${
                     d.status === 'late' ? 'font-bold text-rose-600' : 'text-slate-500'
